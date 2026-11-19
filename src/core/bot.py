@@ -670,11 +670,11 @@ class GameBot:
 
         logger.info(f"🎯 [{vip_name}] Chọn dòng item tại ({row_cx}, {row_cy})")
         self._tap(row_cx, row_cy, label=f"Select Row ({vip_name})")
-        time.sleep(0.15)
+        time.sleep(0.25)
 
         even_x, even_y = self.cfg.even_btn_pos
 
-        # BƯỚC 3: Spam cược EVEN liên tục đúng số lượt Frequency (siêu tốc, không dừng chờ)
+        # BƯỚC 3: Spam cược EVEN liên tục theo Frequency (giãn nhịp vừa phải để game nhận trúng cú tap)
         for round_idx in range(1, max_rounds + 1):
             self._check_stop()
             self._tap(
@@ -682,7 +682,7 @@ class GameBot:
                 even_y + random.randint(-10, 10),
                 label=f"Tap Bet EVEN #{round_idx} ({vip_name})"
             )
-            time.sleep(0.12)
+            time.sleep(0.30)
 
         # BƯỚC 4: Sau khi spam xong toàn bộ lượt cược -> Đợi xúc xắc dừng và dọn sạch popup (Withdraw / Modal OK)
         t_wait = time.perf_counter()
