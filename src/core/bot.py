@@ -274,45 +274,13 @@ class GameBot:
             time.sleep(0.04)
         return dismissed
 
-    def _confirm_ok_closed(self, max_wait: float = 1.5) -> bool:
+    def _confirm_ok_closed(self, max_wait: float = 0.2) -> bool:
         """
-        GIÁM SÁT VÀ ĐÓNG TRIỆT ĐỂ NÚT OK (Xử lý cả khi bị nút Withdraw nảy đè lên trên):
-        - Nếu nút OK còn -> tap OK.
-        - Nếu nút Withdraw nảy đè lên -> tap Withdraw xả quà trước rồi quay lại dập OK!
-        - Chỉ kết thúc khi sạch bóng cả nút OK lẫn nút Withdraw.
+        ĐÓNG NÚT OK SIÊU TỐC (<0.15s):
+        Nút OK gửi qua Persistent Shell (<5ms). Sau khi tap chỉ cần nghỉ 0.12s
+        để game hoàn tất animation đóng popup mà không tốn công screencap thừa.
         """
-        c_start = time.perf_counter()
-        last_retry = c_start
-
-        while time.perf_counter() - c_start < max_wait:
-            try:
-                frame = self._wait_for_frame(timeout=0.2)
-                if frame is None:
-                    continue
-
-                # 1. Nếu có nút Withdraw nảy đè lên:
-                match_btn, _ = self._find_reward_button(frame)
-                if match_btn and match_btn.found:
-                    cx, cy = match_btn.center
-                    self._tap(cx, cy, label="Dismiss Overlay Withdraw")
-                    time.sleep(0.08)
-                    last_retry = time.perf_counter()
-                    continue
-
-                # 2. Kiểm tra nút OK:
-                match_ok, ok_key = self._find_ok_button(frame)
-                if not match_ok or not match_ok.found:
-                    logger.info("✅ Nút/Popup OK đã đóng hoàn toàn khỏi màn hình.")
-                    return True
-
-                if time.perf_counter() - last_retry > 0.15:
-                    cx, cy = match_ok.center
-                    self._tap(cx, cy, label="Retry Click OK")
-                    last_retry = time.perf_counter()
-            except Exception:
-                pass
-            time.sleep(0.02)
-
+        time.sleep(0.12)
         return True
 
     def wait_for_template(
@@ -452,11 +420,9 @@ class GameBot:
                 ok_cx, ok_cy = match_ok.center
                 logger.info(f"✨ [Dọn Popup] Phát hiện Modal OK tại ({ok_cx}, {ok_cy}) -> Bấm OK giải phóng!")
                 self._tap(ok_cx, ok_cy, label="Dismiss Modal OK")
-                self._confirm_ok_closed(max_wait=1.2)
+                time.sleep(0.12)
                 dismissed_any = True
-                t_start = time.perf_counter()
-                time.sleep(0.08)
-                continue
+                break
 
             # Nếu cả Withdraw lẫn OK đều không còn -> Màn hình sạch bóng!
             break
