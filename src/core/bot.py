@@ -402,8 +402,9 @@ class GameBot:
         Theo dõi kết quả của 1 lượt cược:
         - Xúc xắc lắc từ 1.8s - 3.2s.
         - Nếu thắng: Nảy nút Withdraw / Rút lui -> Bấm nhận quà ngay tại tâm nút và xác nhận đóng sạch.
-        - Nếu hết item: Hiện Modal OK hoặc nút EVEN đổi sang màu đen.
-        - Nếu thua: Xúc xắc dừng lại, không có nút Withdraw, bàn cược ổn định trở lại sau ~2.8s.
+        - Nếu hết item: Hiện Modal OK.
+        - Nếu thua: Xúc xắc dừng lại, không có nút Withdraw, bàn cược ổn định trở lại sau ~3.2s.
+        (Tuyệt đối KHÔNG kiểm tra màu nút EVEN ở đây vì hiệu ứng popup sẽ làm tối nền gây báo ảo!).
         """
         t_start = time.perf_counter()
 
@@ -437,17 +438,6 @@ class GameBot:
                 self._tap(match_ok.center[0], match_ok.center[1], label="Dismiss Modal OK")
                 self._confirm_ok_closed(max_wait=0.8)
                 return "MODAL_OK"
-
-            # 3. Sau khi đã qua ít nhất 2.5s (đủ thời gian cho xúc xắc lắc xong):
-            if elapsed >= 2.5:
-                # Nếu nút EVEN đã chuyển màu ĐEN xám -> Hết item
-                if self.is_even_button_disabled(frame):
-                    logger.info(f"🛑 [{vip_name}] Nút EVEN đã chuyển màu ĐEN sau {elapsed:.2f}s -> Hết nguyên liệu/lượt!")
-                    return "DISABLED"
-
-                # Nếu sau 3.2s không có bất kỳ popup nào -> Ván cược thua (kết thúc bình thường)
-                if elapsed >= 3.2:
-                    return "LOST"
 
             time.sleep(0.02)
 
@@ -726,27 +716,11 @@ class GameBot:
         for round_idx in range(1, rounds_to_bet + 1):
             self._check_stop()
 
-            # 3.1. Kiểm tra trước khi bấm cược: Nếu nút EVEN đã chuyển màu ĐEN -> Hết item!
-            f_pre = self.capture.get_latest_frame(timeout=0.10)
-            if f_pre is not None:
-                # Nếu có popup sót -> dọn ngay
-                has_wd, wd_pos, wd_k = self._check_withdraw_present(f_pre)
-                if has_wd:
-                    btn_name = "Rút lui" if wd_k == "rut_lui_btn" else "Withdraw"
-                    logger.info(f"🎉 [{vip_name}] Thu hoạch {btn_name} sót tại {wd_pos}!")
-                    self._tap(wd_pos[0], wd_pos[1], label=f"Claim {btn_name}")
-                    self._confirm_button_closed(wd_k, threshold=0.60, roi=self.cfg.rut_lui_roi, tap_pos=wd_pos, max_wait=1.2)
-                    time.sleep(0.15)
-                    f_pre = self.capture.get_latest_frame(timeout=0.10)
-
-                m_ok, _ = self._find_ok_button(f_pre)
-                if m_ok and m_ok.found:
-                    logger.info(f"🛑 [{vip_name}] Xuất hiện Modal OK -> Dừng dòng này!")
-                    self.clean_all_popups(max_wait_sec=1.5)
-                    return True
-
+            # 3.1. Kiểm tra trước khi cược lượt 2, 3: Nếu nút EVEN đã chuyển màu ĐEN -> Hết item!
+            if round_idx > 1:
+                f_pre = self.capture.get_latest_frame(timeout=0.15)
                 if f_pre is not None and self.is_even_button_disabled(f_pre):
-                    logger.info(f"🛑 [{vip_name}] Nút EVEN đã chuyển màu ĐEN (Hết item) -> Dừng dòng này!")
+                    logger.info(f"🛑 [{vip_name}] Nút EVEN đã chuyển màu ĐEN (Hết item) sau lượt #{round_idx - 1} -> Dừng cược dòng này!")
                     break
 
             # 3.2. Bấm cược EVEN lượt này
@@ -754,14 +728,14 @@ class GameBot:
             cy = even_y + random.randint(-10, 10)
             self._tap(cx, cy, label=f"Tap Bet EVEN #{round_idx}/{rounds_to_bet} ({vip_name})")
 
-            # 3.3. Đợi xúc xắc và thu hoạch quà dứt điểm ngay tại chỗ
+            # 3.3. Đợi xúc xắc và thu hoạch quà dứt điểm ngay tại chỗ (chờ tối đa 4.2s)
             res = self._wait_and_claim_single_round(timeout=4.2, vip_name=vip_name)
-            if res in ("MODAL_OK", "DISABLED"):
-                logger.info(f"🛑 [{vip_name}] Kết thúc dòng sau lượt #{round_idx} ({res})")
+            if res == "MODAL_OK":
+                logger.info(f"🛑 [{vip_name}] Gặp Modal OK sau cược -> Kết thúc dòng này!")
                 break
 
-            # Nghỉ 0.15s cho bàn cược mở lại trước khi cược lượt tiếp
-            time.sleep(0.15)
+            # Nghỉ 0.30s cho bàn cược mở lại và sáng rõ trước khi cược lượt tiếp
+            time.sleep(0.30)
 
         # BƯỚC 4: Dọn sạch sẽ 100% popup còn sót lại trước khi rời khỏi dòng
         self.clean_all_popups(max_wait_sec=1.5)
