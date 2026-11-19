@@ -641,7 +641,7 @@ class GameBot:
         even_x, even_y = self.cfg.even_btn_pos
         rounds_to_bet = max_rounds
 
-        # VÒNG LẶP CƯỢC & CƯỢC BÙ TỰ ĐỘNG (Chống server lag nuốt lệnh, đảm bảo không sót lượt)
+        # VÒNG LẶP CƯỢC & CƯỢC BÙ TỰ ĐỘNG (Chạy liền tù tì siêu mượt, không khựng)
         for attempt in range(1, 4):
             self._check_stop()
 
@@ -649,17 +649,17 @@ class GameBot:
             for round_idx in range(1, rounds_to_bet + 1):
                 self._check_stop()
 
-                f_quick = self.capture.get_latest_frame(timeout=0.15)
+                f_quick = self.capture.get_latest_frame(timeout=0.1)
                 if f_quick is not None:
                     if self._has_withdraw_button_fast(f_quick):
-                        logger.info(f"🎉 [{vip_name}] Nút Withdraw nảy sớm trước lượt #{round_idx} -> Bấm nhận quà giải phóng bàn cược!")
-                        self.clean_all_popups(max_wait_sec=1.2)
-                        time.sleep(0.15)
+                        logger.info(f"🎉 [{vip_name}] Nút Withdraw nảy sớm -> Bấm nhận quà giải phóng bàn cược!")
+                        self.clean_all_popups(max_wait_sec=1.0)
+                        time.sleep(0.08)
 
                     m_ok, _ = self._find_ok_button(f_quick)
                     if m_ok and m_ok.found:
                         logger.info(f"🛑 [{vip_name}] Đã xuất hiện Modal OK -> Bấm OK chuyển dòng!")
-                        self.clean_all_popups(max_wait_sec=1.2)
+                        self.clean_all_popups(max_wait_sec=1.0)
                         return True
 
                 lbl = f"Tap Bet EVEN #{round_idx} ({vip_name})"
@@ -671,48 +671,36 @@ class GameBot:
                     even_y + random.randint(-10, 10),
                     label=lbl
                 )
-                time.sleep(0.28)
+                time.sleep(0.25)
 
-            # BƯỚC 4: Sau khi cược xong đủ số lượt -> Đợi xúc xắc dừng và dọn sạch popup (Withdraw / Modal OK)
-            t_wait = time.perf_counter()
-            while time.perf_counter() - t_wait < 3.5:
-                self._check_stop()
-                if self.clean_all_popups(max_wait_sec=1.5):
-                    time.sleep(0.4)
-                    continue
-                if time.perf_counter() - t_wait >= 1.5:
-                    break
-                time.sleep(0.08)
+            # BƯỚC 4: Dọn sạch nhanh popup nếu có (Withdraw / Modal OK)
+            self.clean_all_popups(max_wait_sec=1.0)
 
-            # BƯỚC 5: KIỂM TRA LẠI (RE-CHECK) - Đảm bảo không bị sót lượt do server lag
+            # BƯỚC 5: KIỂM TRA LẠI (RE-CHECK) LIỀN TÙ TÌ
             if row_roi is None:
                 break
 
             try:
-                f_check = self._wait_for_frame(timeout=0.4)
+                f_check = self.capture.get_latest_frame(timeout=0.25)
                 if f_check is not None:
                     # Nếu Frequency đã về 0 -> Đã đổi sạch 100%!
                     if self.vision.is_frequency_zero(f_check, row_roi):
                         logger.info(f"✅ [{vip_name}] Dòng đã hoàn thành trọn vẹn (Frequency: 0)!")
                         break
 
-                    # Đọc lại Frequency thực tế còn lại
                     rem_freq = self.vision.get_row_frequency(f_check, row_roi)
                     if rem_freq == 0:
                         logger.info(f"✅ [{vip_name}] Dòng đã hoàn thành trọn vẹn (Frequency: 0)!")
                         break
                     elif rem_freq > 0 and rem_freq <= max_rounds:
-                        logger.warning(f"⚠️ [{vip_name}] Server lag làm sót lượt (Dòng vẫn còn Frequency: {rem_freq}) -> Bấm cược bù {rem_freq} lượt!")
-                        # Chọn lại dòng item để chắc chắn bàn cược active
-                        self._tap(row_cx, row_cy, label=f"Re-select Row ({vip_name})")
-                        time.sleep(0.25)
+                        logger.warning(f"⚠️ [{vip_name}] Server lag làm sót lượt (Frequency còn {rem_freq}) -> Bấm cược bù ngay!")
                         rounds_to_bet = rem_freq
+                        # Bàn cược vẫn đang mở sẵn -> cược bù thẳng vào EVEN, không re-select dòng làm khựng
                         continue
             except Exception as e:
                 logger.debug(f"Không thể kiểm tra lại frequency: {e}")
                 break
 
-            # Nếu không còn lượt sót -> thoát an toàn
             break
 
         return True
