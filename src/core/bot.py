@@ -420,22 +420,25 @@ class GameBot:
 
         return None, ""
 
-    def _wait_and_claim_single_round(self, timeout: float = 4.2, vip_name: str = "VIP") -> str:
+    def _drain_all_withdraw_popups(self, expected_claims: int = 1, max_wait_sec: float = 5.0, vip_name: str = "VIP") -> int:
         """
-        Theo dõi kết quả của 1 lượt cược:
-        - Xúc xắc lắc từ 1.5s - 2.8s.
-        - Nếu thắng: Nảy nút Withdraw / Rút lui -> Bấm nhận quà ngay tại (538, 1217) và xác nhận đóng.
-        - Nếu hết item: Hiện Modal OK hoặc nút EVEN đổi sang màu đen.
-        - Nếu thua: Xúc xắc dừng lại, không có nút Withdraw, bàn cược ổn định trở lại sau ~2.5s.
+        THU HOẠCH DỒN TOÀN BỘ POPUP WITHDRAW (Dành riêng cho cược nhanh dồn dập):
+        - Sau khi bắn dồn N phát cược, server bắt đầu trả kết quả sau 1.8s - 3.2s.
+        - Các nút Withdraw nảy ra liên tiếp từng cái một.
+        - Mỗi khi thấy nút Withdraw -> Bấm ngay tại (538, 1217) và xác nhận đóng sạch.
+        - Sau mỗi lần bấm nhận quà: Tiếp tục chờ 0.85s xem có nút Withdraw tiếp theo không.
+        - Khi không còn nút nào xuất hiện sau 0.85s (hoặc nút EVEN chuyển sang ĐEN xám) -> Hoàn tất!
         """
         t_start = time.perf_counter()
+        claimed_count = 0
+        last_claim_time = None
 
-        while time.perf_counter() - t_start < timeout:
+        while time.perf_counter() - t_start < max_wait_sec:
             self._check_stop()
             try:
                 frame = self._wait_for_frame(timeout=0.20)
             except Exception:
-                time.sleep(0.03)
+                time.sleep(0.02)
                 continue
 
             if frame is None:
@@ -443,39 +446,60 @@ class GameBot:
 
             elapsed = time.perf_counter() - t_start
 
-            # 1. Kiểm tra nút Withdraw / Rút lui (ƯU TIÊN SỐ 1)
+            # 1. Kiểm tra và bấm nhận quà Withdraw / Rút lui (Ưu tiên số 1)
             has_wd, wd_center, wd_key = self._check_withdraw_present(frame)
             if has_wd:
                 btn_name = "Rút lui" if wd_key == "rut_lui_btn" else "Withdraw"
-                logger.info(f"🎉 [{vip_name}] Màn hình xuất hiện '{btn_name}' sau {elapsed:.2f}s -> Bấm thu hoạch tại {wd_center}!")
-                self._tap(wd_center[0], wd_center[1], label=f"Claim {btn_name}")
+                claimed_count += 1
+                logger.info(f"🎉 [{vip_name}] Thu hoạch quà {btn_name} #{claimed_count}/{expected_claims} tại {wd_center} (sau {elapsed:.2f}s)")
+                self._tap(wd_center[0], wd_center[1], label=f"Drain {btn_name} #{claimed_count}")
                 self._confirm_button_closed(wd_key, threshold=0.60, roi=self.cfg.rut_lui_roi, tap_pos=wd_center, max_wait=1.2)
-                time.sleep(0.18)
-                self.clean_all_popups(max_wait_sec=0.8)
-                return "CLAIMED"
+                last_claim_time = time.perf_counter()
+                time.sleep(0.12)
+                continue
 
-            # 2. Kiểm tra Modal OK (ƯU TIÊN SỐ 2)
+            # 2. Kiểm tra Modal OK (Ưu tiên số 2)
             match_ok, ok_key = self._find_ok_button(frame)
             if match_ok and match_ok.found:
                 logger.info(f"🛑 [{vip_name}] Xuất hiện Modal OK tại {match_ok.center} -> Bấm OK giải phóng!")
                 self._tap(match_ok.center[0], match_ok.center[1], label="Dismiss Modal OK")
                 self._confirm_ok_closed(max_wait=0.8)
-                return "MODAL_OK"
+                last_claim_time = time.perf_counter()
+                time.sleep(0.12)
+                continue
 
-            # 3. Sau khi đã qua ít nhất 2.2s (đủ thời gian cho xúc xắc lắc xong):
-            if elapsed >= 2.2:
-                # Nếu nút EVEN đã chuyển màu ĐEN xám -> Hết item
+            # 3. Quản lý thời gian dừng thu hoạch:
+            if claimed_count > 0:
+                # Đã nhận được ít nhất 1 quà:
+                # Nếu đã thu hoạch đủ số lượt cược kỳ vọng -> Dừng ngay!
+                if claimed_count >= expected_claims:
+                    logger.info(f"✅ [{vip_name}] Đã thu hoạch trọn vẹn đủ {claimed_count}/{expected_claims} lượt quà!")
+                    break
+
+                # Nếu sau 0.85s kể từ lần claim gần nhất mà không còn popup nào -> Đã hết quà dồn!
+                if last_claim_time and (time.perf_counter() - last_claim_time > 0.85):
+                    logger.info(f"✅ [{vip_name}] Đã thu hoạch xong toàn bộ quà dồn ({claimed_count} lượt)!")
+                    break
+            else:
+                # Chưa nhận được quà nào:
+                # Đợi tối thiểu 2.5s cho xúc xắc lắc xong
+                if elapsed < 2.5:
+                    time.sleep(0.04)
+                    continue
+
+                # Nếu nút EVEN đã chuyển sang màu ĐEN xám sau 2.5s -> Dòng đã hết item/lượt
                 if self.is_even_button_disabled(frame):
-                    logger.info(f"🛑 [{vip_name}] Nút EVEN đã chuyển màu ĐEN sau {elapsed:.2f}s -> Hết nguyên liệu/lượt!")
-                    return "DISABLED"
+                    logger.info(f"🛑 [{vip_name}] Nút EVEN đã chuyển màu ĐEN (Hết item) sau {elapsed:.2f}s!")
+                    break
 
-                # Nếu sau 2.8s không có bất kỳ popup nào -> Ván cược thua (kết thúc bình thường)
-                if elapsed >= 2.8:
-                    return "LOST"
+                # Nếu đã quá 3.6s mà không có popup nào -> Ván cược thua (hoặc không nảy quà)
+                if elapsed > 3.6:
+                    logger.info(f"ℹ️ [{vip_name}] Không có quà nảy ra sau {elapsed:.2f}s (Cược không trúng hoặc đã giải quyết).")
+                    break
 
             time.sleep(0.02)
 
-        return "TIMEOUT"
+        return claimed_count
 
     def clean_all_popups(self, max_wait_sec: float = 3.5) -> bool:
         """
@@ -701,31 +725,32 @@ class GameBot:
 
     def play_diamond_row(self, max_rounds: int, vip_name: str = "VIP", row_roi: Optional[Rect] = None, row_center: Optional[Tuple[int, int]] = None) -> bool:
         """
-        CƯỢC THEO THỜI GIAN THỰC KIỂM TRA FREQUENCY VÀ MÀU NÚT EVEN:
-        1. Đọc chính xác chữ số Frequency ban đầu (1, 2, 3) để chốt cứng số lượt cược.
-           - Nếu Frequency == 0 -> Dừng ngay không cược.
-        2. Bấm chọn dòng 1 lần duy nhất, nghỉ 0.55s để game mở bàn cược trọn vẹn (không kích hoạt nút cược quá sớm).
-        3. Cược từng lượt chuẩn xác theo nhịp game:
-           - Trước mỗi lượt: Kiểm tra màu nút EVEN (nếu đã chuyển màu ĐEN xám do hết item -> Dừng ngay!).
-           - Bấm cược EVEN.
-           - Theo dõi xúc xắc và THU HOẠCH NGAY nút Withdraw / Rút lui (không bao giờ bỏ sót nút Withdraw!).
-           - Nếu gặp Modal OK -> Bấm OK và dừng ngay!
-        4. Sau khi cược xong -> Dọn dẹp sạch sẽ 100% popup (Withdraw + Modal OK) trước khi rời khỏi dòng.
+        CƯỢC NHANH DỒN DẬP & THU HOẠCH TRIỆT ĐỂ (CHỐNG NHẢY DÒNG BÊN DƯỚI 100%):
+        1. Đọc chính xác Frequency khả dụng ban đầu (1, 2, 3) để khoá cứng số lượt cược:
+           - Nếu Frequency == 1: Bấm đúng 1 phát.
+           - Nếu Frequency == 2: Bấm đúng 2 phát.
+           - Nếu Frequency == 3: Bấm đúng 3 phát.
+           - TUYỆT ĐỐI KHÔNG BẤM DÔI THÊM PHÁT NÀO, tránh game tự động nhảy cược sang dòng dưới!
+        2. Bấm chọn dòng 1 lần, nghỉ 0.45s cho bàn cược mở hoàn tất.
+        3. Bắn dồn siêu tốc (nhịp 0.22s/lượt) đúng số lượt Frequency đã khoá.
+        4. Thu hoạch dồn tất cả các popup Withdraw / Modal OK nảy ra liên tiếp.
+        5. Đảm bảo sạch bóng 100% popup trước khi rời khỏi dòng.
         """
         self._check_stop()
 
         # BƯỚC 1: Đọc chính xác Frequency khả dụng ban đầu để chốt cứng số lượt cược
+        rounds_to_bet = max_rounds
         try:
             f_init = self._wait_for_frame(timeout=0.4)
             if f_init is not None and row_roi is not None:
                 freq_val = self.vision.get_row_frequency(f_init, row_roi)
                 if freq_val == 0:
-                    logger.info(f"🛑 [{vip_name}] Dòng đã hết lượt đổi (Frequency: 0) -> Dừng cược ngay!")
-                    self.clean_all_popups(max_wait_sec=1.2)
+                    logger.info(f"🛑 [{vip_name}] Dòng đã hết lượt đổi (Frequency: 0) -> Bỏ qua dòng này!")
+                    self.clean_all_popups(max_wait_sec=1.0)
                     return True
                 elif freq_val > 0:
-                    max_rounds = min(max_rounds, freq_val)
-                    logger.info(f"🎯 [{vip_name}] Nhận diện Frequency: {freq_val} -> Khoá cứng cược đúng {max_rounds} lượt (Không bấm thừa)!")
+                    rounds_to_bet = min(max_rounds, freq_val)
+                    logger.info(f"🎯 [{vip_name}] Nhận diện Frequency: {freq_val} -> Khoá cứng cược đúng {rounds_to_bet} lượt (Chống nhảy dòng dưới)!")
         except Exception as e:
             logger.debug(f"Không thể đọc trước frequency: {e}")
 
@@ -739,54 +764,36 @@ class GameBot:
 
         logger.info(f"🎯 [{vip_name}] Chọn dòng item tại ({row_cx}, {row_cy})")
         self._tap(row_cx, row_cy, label=f"Select Row ({vip_name})")
-        time.sleep(0.55)  # Chậm lại 1 nhịp nhỏ để game kích hoạt bàn cược trọn vẹn
+        time.sleep(0.45)  # Chờ 450ms cho game mở bàn cược trọn vẹn
 
+        # BƯỚC 3: BẮN CƯỢC DỒN SIÊU TỐC (RAPID-FIRE) - ĐÚNG SỐ LƯỢT, TUYỆT ĐỐI KHÔNG BẤM THỪA!
         even_x, even_y = self.cfg.even_btn_pos
+        logger.info(f"⚡ [{vip_name}] Bắt đầu cược nhanh dồn dập {rounds_to_bet} lượt EVEN...")
 
-        # BƯỚC 3: Cược từng lượt theo nhịp và thu hoạch dứt điểm
-        for round_idx in range(1, max_rounds + 1):
+        for round_idx in range(1, rounds_to_bet + 1):
             self._check_stop()
 
-            # 3.1. Kiểm tra trước khi bấm cược
-            f_pre = self.capture.get_latest_frame(timeout=0.15)
-            if f_pre is not None:
-                # Dọn popup sót nếu có
-                has_wd, wd_pos, wd_k = self._check_withdraw_present(f_pre)
-                if has_wd:
-                    logger.info(f"🎉 [{vip_name}] Phát hiện nút {wd_k} nảy sớm -> Bấm nhận quà!")
-                    self._tap(wd_pos[0], wd_pos[1], label=f"Claim {wd_k}")
-                    self._confirm_button_closed(wd_k, threshold=0.60, roi=self.cfg.rut_lui_roi, tap_pos=wd_pos, max_wait=1.2)
-                    time.sleep(0.25)
-                    f_pre = self.capture.get_latest_frame(timeout=0.15)
-
-                m_ok, _ = self._find_ok_button(f_pre)
-                if m_ok and m_ok.found:
-                    logger.info(f"🛑 [{vip_name}] Xuất hiện Modal OK -> Dừng dòng này!")
-                    self.clean_all_popups(max_wait_sec=1.5)
-                    return True
-
-                # Kiểm tra màu nút EVEN: nếu đã chuyển sang ĐEN/XÁM -> Hết vật phẩm!
-                if f_pre is not None and self.is_even_button_disabled(f_pre):
-                    logger.info(f"🛑 [{vip_name}] Nút EVEN đã chuyển sang màu ĐEN (Hết item) -> Dừng dòng này!")
+            # Kiểm tra nhanh: Nếu nút EVEN đã chuyển sang màu ĐEN -> Dừng ngay không bấm tiếp
+            if round_idx > 1:
+                f_quick = self.capture.get_latest_frame(timeout=0.08)
+                if f_quick is not None and self.is_even_button_disabled(f_quick):
+                    logger.info(f"🛑 [{vip_name}] Nút EVEN đã chuyển ĐEN -> Ngưng cược ngay tại lượt #{round_idx - 1}!")
                     break
 
-            # 3.2. Bấm cược EVEN lượt này
             cx = even_x + random.randint(-16, 16)
             cy = even_y + random.randint(-10, 10)
-            logger.info(f"👉 [TAP] ({cx}, {cy}) - Tap Bet EVEN #{round_idx}/{max_rounds} ({vip_name})")
-            self._tap(cx, cy, label=f"Tap Bet EVEN #{round_idx}")
+            logger.info(f"👉 [TAP] ({cx}, {cy}) - Tap Bet EVEN #{round_idx}/{rounds_to_bet} ({vip_name})")
+            self._tap(cx, cy, label=f"Rapid Bet EVEN #{round_idx}")
 
-            # 3.3. Đợi xúc xắc dừng & thu hoạch quà dứt điểm (chờ tối đa 4.2s)
-            res = self._wait_and_claim_single_round(timeout=4.2, vip_name=vip_name)
-            if res in ("MODAL_OK", "DISABLED"):
-                logger.info(f"🛑 [{vip_name}] Kết thúc cược dòng này sau lượt #{round_idx} (Lý do: {res})")
-                break
+            # Giãn cách 0.22s giữa các cú tap: Đủ nhanh để không bị nảy popup sớm, nhưng đủ giãn cách để adb và game ghi nhận 100%
+            time.sleep(0.22)
 
-            # Nghỉ nhẹ 0.20s giữa các lượt để bàn cược sẵn sàng
-            time.sleep(0.20)
+        # BƯỚC 4: THU HOẠCH DỒN TOÀN BỘ POPUP WITHDRAW (Canh dọn sạch từng cái một)
+        logger.info(f"⏳ [{vip_name}] Đang chờ và thu hoạch dồn các popup Withdraw ({rounds_to_bet} lượt cược)...")
+        self._drain_all_withdraw_popups(expected_claims=rounds_to_bet, max_wait_sec=5.0, vip_name=vip_name)
 
-        # BƯỚC 4: Dọn sạch sẽ 100% popup (Withdraw + Modal OK) trước khi rời khỏi dòng
-        self.clean_all_popups(max_wait_sec=2.0)
+        # BƯỚC 5: Dọn sạch sẽ 100% popup còn sót lại trước khi rời khỏi dòng
+        self.clean_all_popups(max_wait_sec=1.5)
         return True
 
     def process_vip_section(self, vip_type: str = "vip7"):
