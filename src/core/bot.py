@@ -220,7 +220,7 @@ class GameBot:
         """
         ĐẢM BẢO BẤM THÀNH CÔNG:
         Theo dõi màn hình liên tục cho tới khi nút/popup biến mất hoàn toàn.
-        Đặc biệt với nút Withdraw: Kiểm tra cả bộ lọc màu _has_withdraw_button_fast để không bị báo ảo khi có ánh sao sparkles!
+        Đặc biệt với nút Withdraw: Kiểm tra qua _check_withdraw_present để chắc chắn nút đã đóng sạch!
         """
         c_start = time.perf_counter()
         last_retry = c_start
@@ -228,8 +228,9 @@ class GameBot:
             try:
                 frame = self._wait_for_frame(timeout=0.3)
                 if frame is not None:
-                    if template_key in ("withdraw_btn", "rut_lui_btn") and self._has_withdraw_button_fast(frame):
-                        is_closed = False
+                    if template_key in ("withdraw_btn", "rut_lui_btn"):
+                        has_wd, _, _ = self._check_withdraw_present(frame)
+                        is_closed = not has_wd
                     else:
                         re_match = self.vision.find_template(frame, template_key, threshold=threshold, roi=roi)
                         is_closed = not re_match.found
@@ -318,13 +319,12 @@ class GameBot:
     def _has_withdraw_button_fast(self, frame: np.ndarray) -> bool:
         """
         Kiểm tra sự hiện diện của nút Withdraw / Rút lui siêu tốc (<0.1ms):
-        Nút Withdraw màu cam vàng rực nằm cố định ở Y [1180 .. 1260], X [400 .. 680].
-        Khi nút xuất hiện -> khối màu cam vàng có > 2500 pixel. Khi không có nút -> = 0 pixel.
-        Giúp bot chỉ bấm Withdraw khi nút thực sự nảy ra, KHÔNG BAO GIỜ bấm nhầm xuyên vào Dòng 1 bên dưới!
+        Nút Withdraw màu cam vàng rực nằm cố định ở Y [1170 .. 1265], X [390 .. 690].
+        Nới rộng dải HSV để nhận diện tốt ngay cả khi có hiệu ứng lấp lánh / tia sáng.
         """
         h, w = frame.shape[:2]
         scale = w / 1080.0
-        y1 = int(1175 * scale)
+        y1 = int(1170 * scale)
         y2 = int(1265 * scale)
         x1 = int(390 * scale)
         x2 = int(690 * scale)
@@ -332,8 +332,8 @@ class GameBot:
         if patch.size == 0:
             return False
         hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
-        mask = cv2.inRange(hsv, np.array([10, 160, 180]), np.array([28, 255, 255]))
-        return np.count_nonzero(mask) > int(2000 * (scale * scale))
+        mask = cv2.inRange(hsv, np.array([8, 90, 110]), np.array([30, 255, 255]))
+        return np.count_nonzero(mask) > int(800 * (scale * scale))
 
     def _find_reward_button(self, frame: np.ndarray, threshold: Optional[float] = None) -> Tuple[Optional[MatchResult], str]:
         """
@@ -356,6 +356,56 @@ class GameBot:
 
         return None, ""
 
+    def _check_withdraw_present(self, frame: np.ndarray) -> Tuple[bool, Tuple[int, int], str]:
+        """
+        Kiểm tra nút Withdraw / Rút lui đa tầng (kết hợp nhận diện màu siêu tốc + template matching):
+        1. Thử nhận diện màu siêu tốc (<0.1ms).
+        2. Nếu màu khớp HOẶC template matching khớp -> Trả về (True, center, key).
+        Không bao giờ bị trượt nút Withdraw dù bị hiệu ứng lóa sáng che phủ!
+        """
+        if frame is None:
+            return False, (0, 0), ""
+
+        # Kiểm tra màu trước
+        if self._has_withdraw_button_fast(frame):
+            m, k = self._find_reward_button(frame, threshold=0.58)
+            if m and m.found:
+                return True, m.center, k
+            return True, self.cfg.rut_lui_btn_pos, "withdraw_btn"
+
+        # Nếu màu chưa đạt do ánh sao/hiệu ứng lấp lánh che phủ, template matching sẽ bắt chuẩn
+        m, k = self._find_reward_button(frame, threshold=0.60)
+        if m and m.found:
+            return True, m.center, k
+
+        return False, (0, 0), ""
+
+    def is_even_button_disabled(self, frame: np.ndarray) -> bool:
+        """
+        Kiểm tra nút CHẴN (EVEN) đã chuyển sang màu ĐEN/XÁM (hết lượt / hết vật phẩm) chưa.
+        - Khi bình thường (còn vật phẩm): Nút màu cam/đỏ rực, R trung bình > 140, tỉ lệ R/B > 2.5.
+        - Khi hết vật phẩm: Nút chuyển sang màu xám/đen xịt (mean_bgr ≈ [103, 109, 112]), tỉ lệ R/B ≈ 1.08.
+        """
+        try:
+            h, w = frame.shape[:2]
+            cx, cy = self.cfg.even_btn_pos
+            radius = int(22 * (w / 1080.0))
+            y1 = max(0, cy - radius)
+            y2 = min(h, cy + radius)
+            x1 = max(0, cx - radius)
+            x2 = min(w, cx + radius)
+            patch = frame[y1:y2, x1:x2]
+            if patch.size == 0:
+                return False
+            mean_b = float(np.mean(patch[:, :, 0]))
+            mean_r = float(np.mean(patch[:, :, 2]))
+            ratio_rb = mean_r / max(mean_b, 1.0)
+            if mean_r < 125 or ratio_rb < 1.45:
+                return True
+            return False
+        except Exception:
+            return False
+
     def _find_ok_button(self, frame: np.ndarray) -> Tuple[Optional[MatchResult], str]:
         """
         Tìm nút OK trên popup (Cuộn thư hoặc Arale/Warrior Gem).
@@ -370,82 +420,69 @@ class GameBot:
 
         return None, ""
 
-    def _wait_and_claim_bet_result(self, timeout: float = 4.0) -> bool:
+    def _wait_and_claim_single_round(self, timeout: float = 4.2, vip_name: str = "VIP") -> str:
         """
-        ĐỢI KẾT QUẢ CÚ CƯỢC VÀ THU HOẠCH TRIỆT ĐỂ:
-        - Xúc xắc cần từ 1.2s - 2.5s để dừng hẳn và nảy nút Withdraw / Rút lui.
-        - Nếu thắng nhiều lượt, các nút Withdraw sẽ nảy dồn liên tiếp từng cái một.
-        - Sau mỗi lần bấm nhận quà: BẮT BUỘC đợi thêm 0.8s xem có nút Withdraw tiếp theo không!
-        - Chỉ rời khỏi khi màn hình đã hoàn toàn sạch bóng ít nhất 0.8s!
+        Theo dõi kết quả của 1 lượt cược:
+        - Xúc xắc lắc từ 1.5s - 2.8s.
+        - Nếu thắng: Nảy nút Withdraw / Rút lui -> Bấm nhận quà ngay tại (538, 1217) và xác nhận đóng.
+        - Nếu hết item: Hiện Modal OK hoặc nút EVEN đổi sang màu đen.
+        - Nếu thua: Xúc xắc dừng lại, không có nút Withdraw, bàn cược ổn định trở lại sau ~2.5s.
         """
         t_start = time.perf_counter()
-        claimed_any = False
-        last_action_time = t_start
 
         while time.perf_counter() - t_start < timeout:
             self._check_stop()
             try:
-                frame = self._wait_for_frame(timeout=0.25)
+                frame = self._wait_for_frame(timeout=0.20)
             except Exception:
-                time.sleep(0.04)
+                time.sleep(0.03)
                 continue
 
             if frame is None:
                 continue
 
-            # 1. Thấy nút Withdraw -> Bấm nhận quà ngay!
-            if self._has_withdraw_button_fast(frame):
-                match_btn, btn_key = self._find_reward_button(frame, threshold=0.62)
-                cx = 538 + random.randint(-10, 10)
-                cy = 1217 + random.randint(-5, 5)
-                btn_name = "Withdraw" if btn_key == "withdraw_btn" else "Rút lui"
-                logger.info(f"🎉 [Thu hoạch quà] Bấm nhận quà ({btn_name}) tại ({cx}, {cy})")
-                self._tap(cx, cy, label=f"Claim {btn_name}")
-                self._confirm_button_closed(btn_key, threshold=0.62, roi=self.cfg.rut_lui_roi, tap_pos=(cx, cy), max_wait=1.2)
-                claimed_any = True
-                last_action_time = time.perf_counter()
-                time.sleep(0.12)
-                continue
+            elapsed = time.perf_counter() - t_start
 
-            # 2. Thấy Modal OK -> Bấm OK
-            match_ok, _ = self._find_ok_button(frame)
+            # 1. Kiểm tra nút Withdraw / Rút lui (ƯU TIÊN SỐ 1)
+            has_wd, wd_center, wd_key = self._check_withdraw_present(frame)
+            if has_wd:
+                btn_name = "Rút lui" if wd_key == "rut_lui_btn" else "Withdraw"
+                logger.info(f"🎉 [{vip_name}] Màn hình xuất hiện '{btn_name}' sau {elapsed:.2f}s -> Bấm thu hoạch tại {wd_center}!")
+                self._tap(wd_center[0], wd_center[1], label=f"Claim {btn_name}")
+                self._confirm_button_closed(wd_key, threshold=0.60, roi=self.cfg.rut_lui_roi, tap_pos=wd_center, max_wait=1.2)
+                time.sleep(0.18)
+                self.clean_all_popups(max_wait_sec=0.8)
+                return "CLAIMED"
+
+            # 2. Kiểm tra Modal OK (ƯU TIÊN SỐ 2)
+            match_ok, ok_key = self._find_ok_button(frame)
             if match_ok and match_ok.found:
-                ok_cx, ok_cy = match_ok.center
-                logger.info(f"✨ [Dọn Popup] Phát hiện Modal OK tại ({ok_cx}, {ok_cy}) -> Bấm OK!")
-                self._tap(ok_cx, ok_cy, label="Dismiss Modal OK")
-                time.sleep(0.12)
-                claimed_any = True
-                break
+                logger.info(f"🛑 [{vip_name}] Xuất hiện Modal OK tại {match_ok.center} -> Bấm OK giải phóng!")
+                self._tap(match_ok.center[0], match_ok.center[1], label="Dismiss Modal OK")
+                self._confirm_ok_closed(max_wait=0.8)
+                return "MODAL_OK"
 
-            # 3. Quản lý thời gian chờ xúc xắc và nhận quà dồn:
-            time_since_action = time.perf_counter() - last_action_time
-            total_elapsed = time.perf_counter() - t_start
+            # 3. Sau khi đã qua ít nhất 2.2s (đủ thời gian cho xúc xắc lắc xong):
+            if elapsed >= 2.2:
+                # Nếu nút EVEN đã chuyển màu ĐEN xám -> Hết item
+                if self.is_even_button_disabled(frame):
+                    logger.info(f"🛑 [{vip_name}] Nút EVEN đã chuyển màu ĐEN sau {elapsed:.2f}s -> Hết nguyên liệu/lượt!")
+                    return "DISABLED"
 
-            if claimed_any:
-                # Nếu đã từng nhận quà, đợi thêm 0.8s xem có quà dồn thứ 2/thứ 3 nảy ra tiếp không
-                if time_since_action < 0.8:
-                    time.sleep(0.05)
-                    continue
-                else:
-                    # Đã sạch bóng quà dồn sau 0.8s!
-                    break
-            else:
-                # Nếu chưa có quà nào: đợi tối thiểu 2.2s cho xúc xắc lắc xong
-                if total_elapsed < 2.2:
-                    time.sleep(0.05)
-                    continue
-                else:
-                    # Quá 2.2s mà không có nút Withdraw -> Ván cược thua
-                    break
+                # Nếu sau 2.8s không có bất kỳ popup nào -> Ván cược thua (kết thúc bình thường)
+                if elapsed >= 2.8:
+                    return "LOST"
 
-        return claimed_any
+            time.sleep(0.02)
+
+        return "TIMEOUT"
 
     def clean_all_popups(self, max_wait_sec: float = 3.5) -> bool:
         """
         DỌN SẠCH TRIỆT ĐỂ POPUP THEO THỨ TỰ (WITHDRAW ĐÈ LÊN MODAL OK):
         1. Nút Withdraw luôn nằm đè lên trên Modal OK:
            - Bắt buộc phải bấm và đóng dứt điểm 100% nút Withdraw trước!
-           - Sử dụng kết hợp bộ lọc màu siêu tốc và template matching (ngưỡng 0.62).
+           - Sử dụng kết hợp bộ lọc màu siêu tốc và template matching qua _check_withdraw_present.
            - Tap tâm Withdraw (538, 1217) và xác nhận nút biến mất hoàn toàn.
         2. Sau khi sạch bóng nút Withdraw:
            - Lớp Modal OK bên dưới lộ ra.
@@ -467,18 +504,13 @@ class GameBot:
                 continue
 
             # BƯỚC 1: Dọn sạch nút Withdraw trước (nút đè bên trên)
-            if self._has_withdraw_button_fast(frame):
-                match_btn, btn_key = self._find_reward_button(frame, threshold=0.62)
-                if match_btn and match_btn.found:
-                    cx, cy = match_btn.center
-                else:
-                    cx, cy = self.cfg.rut_lui_btn_pos
-                    btn_key = "withdraw_btn"
-
-                btn_name = "Rút lui" if btn_key == "rut_lui_btn" else "Withdraw"
+            has_wd, wd_center, wd_key = self._check_withdraw_present(frame)
+            if has_wd:
+                cx, cy = wd_center
+                btn_name = "Rút lui" if wd_key == "rut_lui_btn" else "Withdraw"
                 logger.info(f"🎉 [Dọn Popup] Bấm nhận quà ({btn_name}) tại ({cx}, {cy})")
                 self._tap(cx, cy, label=f"Dismiss {btn_name}")
-                self._confirm_button_closed(btn_key, threshold=0.62, roi=self.cfg.rut_lui_roi, tap_pos=(cx, cy), max_wait=1.2)
+                self._confirm_button_closed(wd_key, threshold=0.60, roi=self.cfg.rut_lui_roi, tap_pos=(cx, cy), max_wait=1.2)
                 dismissed_any = True
                 t_start = time.perf_counter()
                 time.sleep(0.08)
@@ -490,9 +522,11 @@ class GameBot:
                 ok_cx, ok_cy = match_ok.center
                 logger.info(f"✨ [Dọn Popup] Phát hiện Modal OK tại ({ok_cx}, {ok_cy}) -> Bấm OK giải phóng!")
                 self._tap(ok_cx, ok_cy, label="Dismiss Modal OK")
-                time.sleep(0.12)
+                self._confirm_ok_closed(max_wait=0.8)
                 dismissed_any = True
-                break
+                t_start = time.perf_counter()
+                time.sleep(0.08)
+                continue
 
             # Nếu cả Withdraw lẫn OK đều không còn -> Màn hình sạch bóng!
             break
@@ -667,17 +701,16 @@ class GameBot:
 
     def play_diamond_row(self, max_rounds: int, vip_name: str = "VIP", row_roi: Optional[Rect] = None, row_center: Optional[Tuple[int, int]] = None) -> bool:
         """
-        CƯỢC THEO THỜI GIAN THỰC KIỂM TRA FREQUENCY (CHỐNG BẤM THỪA LƯỢT 100%):
-        1. Đọc chính xác chữ số Frequency ban đầu (1, 2, 3) để khoá cứng giới hạn cược.
+        CƯỢC THEO THỜI GIAN THỰC KIỂM TRA FREQUENCY VÀ MÀU NÚT EVEN:
+        1. Đọc chính xác chữ số Frequency ban đầu (1, 2, 3) để chốt cứng số lượt cược.
            - Nếu Frequency == 0 -> Dừng ngay không cược.
-           - Nếu Frequency == 1 -> Chỉ cược đúng 1 lượt.
-           - Nếu Frequency == 2 -> Chỉ cược đúng 2 lượt (tuyệt đối không có lượt 3).
-           - Nếu Frequency == 3 -> Cược tối đa 3 lượt (tuyệt đối không có lượt 4).
-        2. Bấm chọn dòng 1 lần duy nhất ở giữa dòng.
-        3. Tốc độ cược EVEN siêu nhanh theo ý người dùng.
-        4. Theo dõi Withdraw và Modal OK sau mỗi lượt.
-        5. Kết thúc dòng -> Dọn sạch sẽ 100% popup (Withdraw + Modal OK) trước khi thoát dòng,
-           tránh bị trôi popup sang chu kỳ Reset tiếp theo.
+        2. Bấm chọn dòng 1 lần duy nhất, nghỉ 0.55s để game mở bàn cược trọn vẹn (không kích hoạt nút cược quá sớm).
+        3. Cược từng lượt chuẩn xác theo nhịp game:
+           - Trước mỗi lượt: Kiểm tra màu nút EVEN (nếu đã chuyển màu ĐEN xám do hết item -> Dừng ngay!).
+           - Bấm cược EVEN.
+           - Theo dõi xúc xắc và THU HOẠCH NGAY nút Withdraw / Rút lui (không bao giờ bỏ sót nút Withdraw!).
+           - Nếu gặp Modal OK -> Bấm OK và dừng ngay!
+        4. Sau khi cược xong -> Dọn dẹp sạch sẽ 100% popup (Withdraw + Modal OK) trước khi rời khỏi dòng.
         """
         self._check_stop()
 
@@ -706,73 +739,54 @@ class GameBot:
 
         logger.info(f"🎯 [{vip_name}] Chọn dòng item tại ({row_cx}, {row_cy})")
         self._tap(row_cx, row_cy, label=f"Select Row ({vip_name})")
-        time.sleep(0.45)
+        time.sleep(0.55)  # Chậm lại 1 nhịp nhỏ để game kích hoạt bàn cược trọn vẹn
 
         even_x, even_y = self.cfg.even_btn_pos
-        rounds_to_bet = max_rounds
 
-        # VÒNG LẶP CƯỢC & CƯỢC BÙ TỰ ĐỘNG (Chạy liền tù tì siêu mượt, không khựng)
-        for attempt in range(1, 4):
+        # BƯỚC 3: Cược từng lượt theo nhịp và thu hoạch dứt điểm
+        for round_idx in range(1, max_rounds + 1):
             self._check_stop()
 
-            # BƯỚC 3: Bấm cược số lượt cần thiết (giải phóng Withdraw sớm nếu nảy)
-            for round_idx in range(1, rounds_to_bet + 1):
-                self._check_stop()
+            # 3.1. Kiểm tra trước khi bấm cược
+            f_pre = self.capture.get_latest_frame(timeout=0.15)
+            if f_pre is not None:
+                # Dọn popup sót nếu có
+                has_wd, wd_pos, wd_k = self._check_withdraw_present(f_pre)
+                if has_wd:
+                    logger.info(f"🎉 [{vip_name}] Phát hiện nút {wd_k} nảy sớm -> Bấm nhận quà!")
+                    self._tap(wd_pos[0], wd_pos[1], label=f"Claim {wd_k}")
+                    self._confirm_button_closed(wd_k, threshold=0.60, roi=self.cfg.rut_lui_roi, tap_pos=wd_pos, max_wait=1.2)
+                    time.sleep(0.25)
+                    f_pre = self.capture.get_latest_frame(timeout=0.15)
 
-                f_quick = self.capture.get_latest_frame(timeout=0.1)
-                if f_quick is not None:
-                    if self._has_withdraw_button_fast(f_quick):
-                        logger.info(f"🎉 [{vip_name}] Nút Withdraw nảy sớm -> Bấm nhận quà giải phóng bàn cược!")
-                        self.clean_all_popups(max_wait_sec=1.0)
-                        time.sleep(0.08)
+                m_ok, _ = self._find_ok_button(f_pre)
+                if m_ok and m_ok.found:
+                    logger.info(f"🛑 [{vip_name}] Xuất hiện Modal OK -> Dừng dòng này!")
+                    self.clean_all_popups(max_wait_sec=1.5)
+                    return True
 
-                    m_ok, _ = self._find_ok_button(f_quick)
-                    if m_ok and m_ok.found:
-                        logger.info(f"🛑 [{vip_name}] Đã xuất hiện Modal OK -> Bấm OK chuyển dòng!")
-                        self.clean_all_popups(max_wait_sec=1.0)
-                        return True
+                # Kiểm tra màu nút EVEN: nếu đã chuyển sang ĐEN/XÁM -> Hết vật phẩm!
+                if f_pre is not None and self.is_even_button_disabled(f_pre):
+                    logger.info(f"🛑 [{vip_name}] Nút EVEN đã chuyển sang màu ĐEN (Hết item) -> Dừng dòng này!")
+                    break
 
-                lbl = f"Tap Bet EVEN #{round_idx} ({vip_name})"
-                if attempt > 1:
-                    lbl += f" [Cược bù #{attempt}]"
+            # 3.2. Bấm cược EVEN lượt này
+            cx = even_x + random.randint(-16, 16)
+            cy = even_y + random.randint(-10, 10)
+            logger.info(f"👉 [TAP] ({cx}, {cy}) - Tap Bet EVEN #{round_idx}/{max_rounds} ({vip_name})")
+            self._tap(cx, cy, label=f"Tap Bet EVEN #{round_idx}")
 
-                self._tap(
-                    even_x + random.randint(-16, 16),
-                    even_y + random.randint(-10, 10),
-                    label=lbl
-                )
-                time.sleep(0.25)
-
-            # BƯỚC 4: Bắt buộc đợi xúc xắc dừng và THU HOẠCH TRIỆT ĐỂ quà (Withdraw / Modal OK) tại chỗ!
-            self._wait_and_claim_bet_result(timeout=3.2)
-
-            # BƯỚC 5: KIỂM TRA LẠI (RE-CHECK) LIỀN TÙ TÌ
-            if row_roi is None:
+            # 3.3. Đợi xúc xắc dừng & thu hoạch quà dứt điểm (chờ tối đa 4.2s)
+            res = self._wait_and_claim_single_round(timeout=4.2, vip_name=vip_name)
+            if res in ("MODAL_OK", "DISABLED"):
+                logger.info(f"🛑 [{vip_name}] Kết thúc cược dòng này sau lượt #{round_idx} (Lý do: {res})")
                 break
 
-            try:
-                f_check = self.capture.get_latest_frame(timeout=0.25)
-                if f_check is not None:
-                    # Nếu Frequency đã về 0 -> Đã đổi sạch 100%!
-                    if self.vision.is_frequency_zero(f_check, row_roi):
-                        logger.info(f"✅ [{vip_name}] Dòng đã hoàn thành trọn vẹn (Frequency: 0)!")
-                        break
+            # Nghỉ nhẹ 0.20s giữa các lượt để bàn cược sẵn sàng
+            time.sleep(0.20)
 
-                    rem_freq = self.vision.get_row_frequency(f_check, row_roi)
-                    if rem_freq == 0:
-                        logger.info(f"✅ [{vip_name}] Dòng đã hoàn thành trọn vẹn (Frequency: 0)!")
-                        break
-                    elif rem_freq > 0 and rem_freq <= max_rounds:
-                        logger.warning(f"⚠️ [{vip_name}] Server lag làm sót lượt (Frequency còn {rem_freq}) -> Bấm cược bù ngay!")
-                        rounds_to_bet = rem_freq
-                        # Bàn cược vẫn đang mở sẵn -> cược bù thẳng vào EVEN, không re-select dòng làm khựng
-                        continue
-            except Exception as e:
-                logger.debug(f"Không thể kiểm tra lại frequency: {e}")
-                break
-
-            break
-
+        # BƯỚC 4: Dọn sạch sẽ 100% popup (Withdraw + Modal OK) trước khi rời khỏi dòng
+        self.clean_all_popups(max_wait_sec=2.0)
         return True
 
     def process_vip_section(self, vip_type: str = "vip7"):
@@ -793,7 +807,7 @@ class GameBot:
 
             # Quét Dòng 1 và Dòng 2 (dùng đúng 1 frame duy nhất, kiểm tra popup siêu tốc <0.02s)
             frame = self._wait_for_frame()
-            if self._has_withdraw_button_fast(frame) or self._find_ok_button(frame)[0] is not None:
+            if self._check_withdraw_present(frame)[0] or self._find_ok_button(frame)[0] is not None:
                 self.clean_all_popups(max_wait_sec=2.5)
                 frame = self._wait_for_frame()
 
@@ -894,7 +908,7 @@ class GameBot:
 
             # Quét Dòng 1 và Dòng 2 (dùng đúng 1 frame duy nhất, kiểm tra popup siêu tốc <0.02s)
             frame = self._wait_for_frame()
-            if self._has_withdraw_button_fast(frame) or self._find_ok_button(frame)[0] is not None:
+            if self._check_withdraw_present(frame)[0] or self._find_ok_button(frame)[0] is not None:
                 self.clean_all_popups(max_wait_sec=2.5)
                 frame = self._wait_for_frame()
 
@@ -1046,7 +1060,7 @@ class GameBot:
         time.sleep(0.55)
         try:
             frame = self._wait_for_frame(timeout=0.4)
-            if frame is not None and (self._has_withdraw_button_fast(frame) or self._find_ok_button(frame)[0] is not None):
+            if frame is not None and (self._check_withdraw_present(frame)[0] or self._find_ok_button(frame)[0] is not None):
                 self.clean_all_popups(max_wait_sec=2.0)
         except Exception:
             pass
