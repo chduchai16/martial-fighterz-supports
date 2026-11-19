@@ -370,6 +370,65 @@ class GameBot:
 
         return None, ""
 
+    def _wait_and_claim_bet_result(self, timeout: float = 3.2) -> bool:
+        """
+        ĐỢI KẾT QUẢ CÚ CƯỢC VÀ THU HOẠCH TRIỆT ĐỂ:
+        - Xúc xắc cần từ 1.2s - 2.5s để dừng hẳn và nảy nút Withdraw / Rút lui.
+        - Hàm này kiên nhẫn theo dõi màn hình trong ít nhất 2.2s:
+          + Hễ thấy nút Withdraw -> Bấm nhận quà ngay tại (538, 1217) và xác nhận nút đóng sạch hoàn toàn!
+          + Hễ thấy Modal OK -> Bấm OK giải phóng!
+        - Đảm bảo thu hoạch xong 100% quà của dòng này trước khi cho phép chuyển dòng khác!
+        """
+        t_start = time.perf_counter()
+        claimed = False
+
+        while time.perf_counter() - t_start < timeout:
+            self._check_stop()
+            try:
+                frame = self._wait_for_frame(timeout=0.25)
+            except Exception:
+                time.sleep(0.04)
+                continue
+
+            if frame is None:
+                continue
+
+            # 1. Thấy nút Withdraw -> Bấm nhận quà ngay!
+            if self._has_withdraw_button_fast(frame):
+                match_btn, btn_key = self._find_reward_button(frame, threshold=0.62)
+                cx = 538 + random.randint(-10, 10)
+                cy = 1217 + random.randint(-5, 5)
+                btn_name = "Withdraw" if btn_key == "withdraw_btn" else "Rút lui"
+                logger.info(f"🎉 [Thu hoạch quà] Bấm nhận quà ({btn_name}) tại ({cx}, {cy})")
+                self._tap(cx, cy, label=f"Claim {btn_name}")
+                self._confirm_button_closed(btn_key, threshold=0.62, roi=self.cfg.rut_lui_roi, tap_pos=(cx, cy), max_wait=1.2)
+                claimed = True
+                time.sleep(0.15)
+                continue
+
+            # 2. Thấy Modal OK -> Bấm OK
+            match_ok, _ = self._find_ok_button(frame)
+            if match_ok and match_ok.found:
+                ok_cx, ok_cy = match_ok.center
+                logger.info(f"✨ [Dọn Popup] Phát hiện Modal OK tại ({ok_cx}, {ok_cy}) -> Bấm OK!")
+                self._tap(ok_cx, ok_cy, label="Dismiss Modal OK")
+                time.sleep(0.12)
+                claimed = True
+                break
+
+            # Nếu đã từng nhận quà và màn hình đã sạch bóng -> Xong!
+            if claimed:
+                break
+
+            # Nếu chưa có quà: đợi tối thiểu 2.2s cho xúc xắc lắc xong
+            if time.perf_counter() - t_start >= 2.2:
+                # Quá 2.2s không có Withdraw -> Ván cược thua (không có nút nhận quà)
+                break
+
+            time.sleep(0.05)
+
+        return claimed
+
     def clean_all_popups(self, max_wait_sec: float = 3.5) -> bool:
         """
         DỌN SẠCH TRIỆT ĐỂ POPUP THEO THỨ TỰ (WITHDRAW ĐÈ LÊN MODAL OK):
@@ -673,8 +732,8 @@ class GameBot:
                 )
                 time.sleep(0.25)
 
-            # BƯỚC 4: Dọn sạch nhanh popup nếu có (Withdraw / Modal OK)
-            self.clean_all_popups(max_wait_sec=1.0)
+            # BƯỚC 4: Bắt buộc đợi xúc xắc dừng và THU HOẠCH TRIỆT ĐỂ quà (Withdraw / Modal OK) tại chỗ!
+            self._wait_and_claim_bet_result(timeout=3.2)
 
             # BƯỚC 5: KIỂM TRA LẠI (RE-CHECK) LIỀN TÙ TÌ
             if row_roi is None:
