@@ -640,14 +640,34 @@ class GameBot:
 
         even_x, even_y = self.cfg.even_btn_pos
 
-        # BƯỚC 3: Bấm cược đúng số lượt Frequency nhận diện được (nhịp 0.28s đều tay, không spam mù)
-        for round_idx in range(1, max_rounds + 1):
+        # BƯỚC 3: Bấm cược đúng số lượt Frequency (giải phóng Withdraw tức thì nếu nảy sớm, không bao giờ miss lượt)
+        round_idx = 1
+        while round_idx <= max_rounds:
             self._check_stop()
+
+            # Quét nhanh frame mới nhất xem có nút Withdraw nảy sớm hoặc Modal OK không (<0.1ms)
+            f_quick = self.capture.get_latest_frame(timeout=0.15)
+            if f_quick is not None:
+                # Nếu nút Withdraw nảy sớm -> Bấm nhận quà ngay để giải phóng bàn cược
+                if self._has_withdraw_button_fast(f_quick):
+                    logger.info(f"🎉 [{vip_name}] Nút Withdraw nảy sớm trước lượt #{round_idx} -> Bấm nhận quà giải phóng bàn cược!")
+                    self.clean_all_popups(max_wait_sec=1.2)
+                    time.sleep(0.15)
+
+                # Nếu có Modal OK (báo hết đồ / hết lượt) -> Dọn quà và thoát ngay
+                m_ok, _ = self._find_ok_button(f_quick)
+                if m_ok and m_ok.found:
+                    logger.info(f"🛑 [{vip_name}] Đã xuất hiện Modal OK -> Bấm OK chuyển dòng!")
+                    self.clean_all_popups(max_wait_sec=1.2)
+                    return True
+
+            # Bấm cược lượt hiện tại
             self._tap(
                 even_x + random.randint(-16, 16),
                 even_y + random.randint(-10, 10),
                 label=f"Tap Bet EVEN #{round_idx} ({vip_name})"
             )
+            round_idx += 1
             time.sleep(0.28)
 
         # BƯỚC 4: Sau khi cược xong đủ số lượt -> Đợi xúc xắc dừng và dọn sạch popup (Withdraw / Modal OK)
