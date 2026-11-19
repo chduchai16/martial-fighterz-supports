@@ -734,11 +734,10 @@ class GameBot:
                 logger.info(f"🛑 [{vip_name}] Gặp Modal OK sau cược -> Kết thúc dòng này!")
                 break
 
-            # Nghỉ 0.30s cho bàn cược mở lại và sáng rõ trước khi cược lượt tiếp
-            time.sleep(0.30)
+            # Nếu chưa phải lượt cuối, nghỉ nhẹ 0.15s cho bàn cược mở lại trước khi cược lượt tiếp
+            if round_idx < rounds_to_bet:
+                time.sleep(0.15)
 
-        # BƯỚC 4: Dọn sạch sẽ 100% popup còn sót lại trước khi rời khỏi dòng
-        self.clean_all_popups(max_wait_sec=1.5)
         return True
 
     def process_vip_section(self, vip_type: str = "vip7"):
