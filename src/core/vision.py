@@ -499,13 +499,14 @@ class VisionEngine:
         # Hàng chục không phải 1, 2, 3 (là 4, 5, 6, 7, 8, 9) -> chắc chắn > 30
         return True
 
-    def is_frequency_zero(self, frame: np.ndarray, row_roi: Rect) -> bool:
+    def get_row_frequency(self, frame: np.ndarray, row_roi: Rect) -> int:
         """
-        Kiểm tra số lượt đổi của dòng (Frequency: X) có bằng 0 hay không:
-        - Dòng chữ 'Frequency: ' nằm ở giữa dòng: Y [cy - 10 .. cy + 125], X [220 .. 480].
+        Đọc chính xác số lượt đổi khả dụng của dòng (Frequency: X):
+        - Quét dải tọa độ dòng chữ 'Frequency: ' (Y [cy - 10 .. cy + 125], X [220 .. 480]).
         - Định vị template 'freq_prefix' ('Frequency:').
-        - Cắt ô chữ số ngay sau dấu ':' và so khớp với 'freq_d0'.
-        - Trả về True nếu Frequency == 0 (đã hết sạch lượt đổi), ngược lại False (còn lượt).
+        - So khớp ô chữ số ngay sau dấu ':' với các template số 'freq_d0', 'freq_d1', 'freq_d2', 'freq_d3'.
+        - Trả về số nguyên X thuộc {0, 1, 2, 3}.
+        - Nếu không tìm thấy template hoặc không khớp số -> Trả về -1 (không xác định).
         """
         h, w = frame.shape[:2]
         scale = w / 1080.0
@@ -516,39 +517,66 @@ class VisionEngine:
         x2 = int(480 * scale)
         strip = frame[y1:y2, x1:x2]
         if strip.size == 0:
-            return False
+            return -1
 
         tpl_prefix = self._raw_templates.get("freq_prefix")
-        tpl_d0 = self._raw_templates.get("freq_d0")
-        if tpl_prefix is None or tpl_d0 is None:
-            return False
+        if tpl_prefix is None:
+            return -1
 
         if abs(scale - 1.0) > 0.05:
             tpl_prefix = cv2.resize(tpl_prefix, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
-            tpl_d0 = cv2.resize(tpl_d0, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
 
         if strip.shape[0] < tpl_prefix.shape[0] or strip.shape[1] < tpl_prefix.shape[1]:
-            return False
+            return -1
 
-        res = cv2.matchTemplate(strip, tpl_prefix, cv2.TM_CCOEFF_NORMED)
+        strip_gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY) if len(strip.shape) == 3 else strip
+        prefix_gray = cv2.cvtColor(tpl_prefix, cv2.COLOR_BGR2GRAY) if len(tpl_prefix.shape) == 3 else tpl_prefix
+
+        res = cv2.matchTemplate(strip_gray, prefix_gray, cv2.TM_CCOEFF_NORMED)
         _, max_v, _, max_l = cv2.minMaxLoc(res)
         if max_v < 0.70:
-            return False
+            return -1
 
         fx, fy = max_l
         fw, fh = tpl_prefix.shape[1], tpl_prefix.shape[0]
 
-        crop_num = strip[fy:fy + fh, fx + fw:min(strip.shape[1], fx + fw + int(35 * scale))]
-        if crop_num.shape[0] < tpl_d0.shape[0] or crop_num.shape[1] < tpl_d0.shape[1]:
-            new_h = max(crop_num.shape[0], tpl_d0.shape[0] + 4)
-            new_w = max(crop_num.shape[1], tpl_d0.shape[1] + 4)
-            p = np.zeros((new_h, new_w, 3), dtype=np.uint8)
-            p[:crop_num.shape[0], :crop_num.shape[1]] = crop_num
-            crop_num = p
+        crop_num = strip_gray[fy:fy + fh, fx + fw:min(strip_gray.shape[1], fx + fw + int(35 * scale))]
 
-        res_d0 = cv2.matchTemplate(crop_num, tpl_d0, cv2.TM_CCOEFF_NORMED)
-        _, v0, _, _ = cv2.minMaxLoc(res_d0)
-        return v0 >= 0.85
+        best_digit = -1
+        best_score = -1.0
+        for digit in [0, 1, 2, 3]:
+            tpl_d = self._raw_templates.get(f"freq_d{digit}")
+            if tpl_d is None:
+                continue
+            if abs(scale - 1.0) > 0.05:
+                tpl_d = cv2.resize(tpl_d, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+            tpl_d_gray = cv2.cvtColor(tpl_d, cv2.COLOR_BGR2GRAY) if len(tpl_d.shape) == 3 else tpl_d
+
+            cur_crop = crop_num
+            if cur_crop.shape[0] < tpl_d_gray.shape[0] or cur_crop.shape[1] < tpl_d_gray.shape[1]:
+                new_h = max(cur_crop.shape[0], tpl_d_gray.shape[0] + 4)
+                new_w = max(cur_crop.shape[1], tpl_d_gray.shape[1] + 4)
+                p = np.zeros((new_h, new_w), dtype=np.uint8)
+                p[:cur_crop.shape[0], :cur_crop.shape[1]] = cur_crop
+                cur_crop = p
+
+            res_d = cv2.matchTemplate(cur_crop, tpl_d_gray, cv2.TM_CCOEFF_NORMED)
+            _, v_d, _, _ = cv2.minMaxLoc(res_d)
+            if v_d > best_score:
+                best_score = v_d
+                best_digit = digit
+
+        if best_score >= 0.78:
+            return best_digit
+        return -1
+
+    def is_frequency_zero(self, frame: np.ndarray, row_roi: Rect) -> bool:
+        """
+        Kiểm tra số lượt đổi của dòng (Frequency: X) có bằng 0 hay không:
+        Trả về True nếu Frequency == 0 (đã hết sạch lượt đổi), ngược lại False (còn lượt).
+        """
+        freq = self.get_row_frequency(frame, row_roi)
+        return freq == 0
 
     def check_row_for_targets(
         self,

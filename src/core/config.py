@@ -131,7 +131,7 @@ class BotConfig:
     wait_after_even_odd: float = 0.04   # Giảm còn 40ms sau khi bấm Even/Odd
     wait_after_rut_lui: float = 0.05    # Giảm còn 50ms sau khi bấm Rút lui
     wait_after_reset: float = 0.20      # Giảm còn 200ms sau khi bấm Reset
-    wait_after_scroll: float = 0.35     # Đợi swipe và quán tính cuộn dừng hẳn (350ms)
+    wait_after_scroll: float = 0.15     # Đợi swipe và quán tính cuộn dừng hẳn (350ms)
 
     # Độ lệch pixel ngẫu nhiên khi tap
     tap_jitter_px: int = 4
@@ -167,6 +167,9 @@ class BotConfig:
         "loading_text": IMAGES_DIR / "loading_text.png",
         "freq_prefix": IMAGES_DIR / "freq_prefix.png",
         "freq_d0": IMAGES_DIR / "freq_d0.png",
+        "freq_d1": IMAGES_DIR / "freq_d1.png",
+        "freq_d2": IMAGES_DIR / "freq_d2.png",
+        "freq_d3": IMAGES_DIR / "freq_d3.png",
     })
 
     # Toạ độ Ô THỨ 1 (Min Earning) chuẩn xác ôm trọn khung vật phẩm (230x250 px)
