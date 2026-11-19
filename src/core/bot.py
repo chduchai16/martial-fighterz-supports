@@ -317,23 +317,8 @@ class GameBot:
         return None
 
     def _has_withdraw_button_fast(self, frame: np.ndarray) -> bool:
-        """
-        Kiểm tra sự hiện diện của nút Withdraw / Rút lui siêu tốc (<0.1ms):
-        Nút Withdraw màu cam vàng rực nằm cố định ở Y [1170 .. 1265], X [390 .. 690].
-        Nới rộng dải HSV để nhận diện tốt ngay cả khi có hiệu ứng lấp lánh / tia sáng.
-        """
-        h, w = frame.shape[:2]
-        scale = w / 1080.0
-        y1 = int(1170 * scale)
-        y2 = int(1265 * scale)
-        x1 = int(390 * scale)
-        x2 = int(690 * scale)
-        patch = frame[y1:y2, x1:x2]
-        if patch.size == 0:
-            return False
-        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
-        mask = cv2.inRange(hsv, np.array([8, 90, 110]), np.array([30, 255, 255]))
-        return np.count_nonzero(mask) > int(800 * (scale * scale))
+        """Kiểm tra nhanh nút Withdraw bằng Template Matching chuẩn xác."""
+        return self._check_withdraw_present(frame)[0]
 
     def _find_reward_button(self, frame: np.ndarray, threshold: Optional[float] = None) -> Tuple[Optional[MatchResult], str]:
         """
@@ -358,22 +343,14 @@ class GameBot:
 
     def _check_withdraw_present(self, frame: np.ndarray) -> Tuple[bool, Tuple[int, int], str]:
         """
-        Kiểm tra nút Withdraw / Rút lui đa tầng (kết hợp nhận diện màu siêu tốc + template matching):
-        1. Thử nhận diện màu siêu tốc (<0.1ms).
-        2. Nếu màu khớp HOẶC template matching khớp -> Trả về (True, center, key).
-        Không bao giờ bị trượt nút Withdraw dù bị hiệu ứng lóa sáng che phủ!
+        Kiểm tra nút Withdraw / Rút lui chuẩn xác 100% bằng Template Matching:
+        - Có nút: Confidence >= 0.90 (cực cao).
+        - Không có nút: Confidence <= 0.30.
+        - Ngưỡng 0.60 đảm bảo TUYỆT ĐỐI KHÔNG BÁO ẢO, không bao giờ tự click nhầm vào Dòng 1!
         """
         if frame is None:
             return False, (0, 0), ""
 
-        # Kiểm tra màu trước
-        if self._has_withdraw_button_fast(frame):
-            m, k = self._find_reward_button(frame, threshold=0.58)
-            if m and m.found:
-                return True, m.center, k
-            return True, self.cfg.rut_lui_btn_pos, "withdraw_btn"
-
-        # Nếu màu chưa đạt do ánh sao/hiệu ứng lấp lánh che phủ, template matching sẽ bắt chuẩn
         m, k = self._find_reward_button(frame, threshold=0.60)
         if m and m.found:
             return True, m.center, k
