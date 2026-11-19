@@ -673,25 +673,37 @@ class GameBot:
         time.sleep(0.25)
 
         even_x, even_y = self.cfg.even_btn_pos
+        bet_count = 0
+        max_safety_bets = max(max_rounds + 3, 6)
 
-        # BƯỚC 3: Spam cược EVEN liên tục theo Frequency (giãn nhịp vừa phải để game nhận trúng cú tap)
-        for round_idx in range(1, max_rounds + 1):
+        # BƯỚC 3: Tap cược EVEN liên tục đến khi xuất hiện Modal OK (hết lượt đổi / hết đồ)
+        while bet_count < max_safety_bets:
             self._check_stop()
+
+            # Kiểm tra xem Modal OK đã xuất hiện chưa
+            frame = self.capture.get_latest_frame(timeout=0.15)
+            if frame is not None:
+                m_ok, _ = self._find_ok_button(frame)
+                if m_ok and m_ok.found:
+                    logger.info(f"🛑 [{vip_name}] Đã xuất hiện Modal OK sau {bet_count} lượt cược -> Dừng cược và dọn quà!")
+                    break
+
+            bet_count += 1
             self._tap(
                 even_x + random.randint(-16, 16),
                 even_y + random.randint(-10, 10),
-                label=f"Tap Bet EVEN #{round_idx} ({vip_name})"
+                label=f"Tap Bet EVEN #{bet_count} ({vip_name})"
             )
-            time.sleep(0.30)
+            time.sleep(0.28)
 
-        # BƯỚC 4: Sau khi spam xong toàn bộ lượt cược -> Đợi xúc xắc dừng và dọn sạch popup (Withdraw / Modal OK)
+        # BƯỚC 4: Dọn sạch 100% nút Withdraw nảy đè lên trên, sau đó bấm đóng Modal OK
         t_wait = time.perf_counter()
         while time.perf_counter() - t_wait < 3.5:
             self._check_stop()
             if self.clean_all_popups(max_wait_sec=1.5):
-                time.sleep(0.5)
+                time.sleep(0.4)
                 continue
-            if time.perf_counter() - t_wait >= 2.0:
+            if time.perf_counter() - t_wait >= 1.5:
                 break
             time.sleep(0.08)
 
