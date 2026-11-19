@@ -370,17 +370,17 @@ class GameBot:
 
         return None, ""
 
-    def _wait_and_claim_bet_result(self, timeout: float = 3.2) -> bool:
+    def _wait_and_claim_bet_result(self, timeout: float = 4.0) -> bool:
         """
         ĐỢI KẾT QUẢ CÚ CƯỢC VÀ THU HOẠCH TRIỆT ĐỂ:
         - Xúc xắc cần từ 1.2s - 2.5s để dừng hẳn và nảy nút Withdraw / Rút lui.
-        - Hàm này kiên nhẫn theo dõi màn hình trong ít nhất 2.2s:
-          + Hễ thấy nút Withdraw -> Bấm nhận quà ngay tại (538, 1217) và xác nhận nút đóng sạch hoàn toàn!
-          + Hễ thấy Modal OK -> Bấm OK giải phóng!
-        - Đảm bảo thu hoạch xong 100% quà của dòng này trước khi cho phép chuyển dòng khác!
+        - Nếu thắng nhiều lượt, các nút Withdraw sẽ nảy dồn liên tiếp từng cái một.
+        - Sau mỗi lần bấm nhận quà: BẮT BUỘC đợi thêm 0.8s xem có nút Withdraw tiếp theo không!
+        - Chỉ rời khỏi khi màn hình đã hoàn toàn sạch bóng ít nhất 0.8s!
         """
         t_start = time.perf_counter()
-        claimed = False
+        claimed_any = False
+        last_action_time = t_start
 
         while time.perf_counter() - t_start < timeout:
             self._check_stop()
@@ -402,8 +402,9 @@ class GameBot:
                 logger.info(f"🎉 [Thu hoạch quà] Bấm nhận quà ({btn_name}) tại ({cx}, {cy})")
                 self._tap(cx, cy, label=f"Claim {btn_name}")
                 self._confirm_button_closed(btn_key, threshold=0.62, roi=self.cfg.rut_lui_roi, tap_pos=(cx, cy), max_wait=1.2)
-                claimed = True
-                time.sleep(0.15)
+                claimed_any = True
+                last_action_time = time.perf_counter()
+                time.sleep(0.12)
                 continue
 
             # 2. Thấy Modal OK -> Bấm OK
@@ -413,21 +414,31 @@ class GameBot:
                 logger.info(f"✨ [Dọn Popup] Phát hiện Modal OK tại ({ok_cx}, {ok_cy}) -> Bấm OK!")
                 self._tap(ok_cx, ok_cy, label="Dismiss Modal OK")
                 time.sleep(0.12)
-                claimed = True
+                claimed_any = True
                 break
 
-            # Nếu đã từng nhận quà và màn hình đã sạch bóng -> Xong!
-            if claimed:
-                break
+            # 3. Quản lý thời gian chờ xúc xắc và nhận quà dồn:
+            time_since_action = time.perf_counter() - last_action_time
+            total_elapsed = time.perf_counter() - t_start
 
-            # Nếu chưa có quà: đợi tối thiểu 2.2s cho xúc xắc lắc xong
-            if time.perf_counter() - t_start >= 2.2:
-                # Quá 2.2s không có Withdraw -> Ván cược thua (không có nút nhận quà)
-                break
+            if claimed_any:
+                # Nếu đã từng nhận quà, đợi thêm 0.8s xem có quà dồn thứ 2/thứ 3 nảy ra tiếp không
+                if time_since_action < 0.8:
+                    time.sleep(0.05)
+                    continue
+                else:
+                    # Đã sạch bóng quà dồn sau 0.8s!
+                    break
+            else:
+                # Nếu chưa có quà nào: đợi tối thiểu 2.2s cho xúc xắc lắc xong
+                if total_elapsed < 2.2:
+                    time.sleep(0.05)
+                    continue
+                else:
+                    # Quá 2.2s mà không có nút Withdraw -> Ván cược thua
+                    break
 
-            time.sleep(0.05)
-
-        return claimed
+        return claimed_any
 
     def clean_all_popups(self, max_wait_sec: float = 3.5) -> bool:
         """
@@ -695,7 +706,7 @@ class GameBot:
 
         logger.info(f"🎯 [{vip_name}] Chọn dòng item tại ({row_cx}, {row_cy})")
         self._tap(row_cx, row_cy, label=f"Select Row ({vip_name})")
-        time.sleep(0.25)
+        time.sleep(0.45)
 
         even_x, even_y = self.cfg.even_btn_pos
         rounds_to_bet = max_rounds
