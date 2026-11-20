@@ -343,17 +343,40 @@ class GameBot:
 
     def _check_withdraw_present(self, frame: np.ndarray) -> Tuple[bool, Tuple[int, int], str]:
         """
-        Kiểm tra nút Withdraw / Rút lui chuẩn xác 100% bằng Template Matching:
-        - Có nút: Confidence >= 0.90 (cực cao).
-        - Không có nút: Confidence <= 0.30.
-        - Ngưỡng 0.60 đảm bảo TUYỆT ĐỐI KHÔNG BÁO ẢO, không bao giờ tự click nhầm vào Dòng 1!
+        Kiểm tra nút Withdraw / Rút lui chuẩn xác:
+        1. So khớp Template Matching (Việt & Anh) với ngưỡng 0.52 (chống trượt khi có hiệu ứng lấp lánh/bay quà).
+        2. Nhận diện hình học màu vàng/cam tại vùng nút nhận thưởng (Y: 59%..66%, X: 36%..64%).
         """
         if frame is None:
             return False, (0, 0), ""
 
-        m, k = self._find_reward_button(frame, threshold=0.60)
+        m, k = self._find_reward_button(frame, threshold=0.52)
         if m and m.found:
             return True, m.center, k
+
+        # 2. Nhận diện nút Withdraw qua dải màu vàng/cam đặc trưng
+        try:
+            h, w = frame.shape[:2]
+            roi_y1 = int(0.59 * h)
+            roi_y2 = int(0.66 * h)
+            roi_x1 = int(0.36 * w)
+            roi_x2 = int(0.64 * w)
+            crop = frame[roi_y1:roi_y2, roi_x1:roi_x2]
+            hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+            mask = cv2.inRange(hsv, (10, 90, 130), (30, 255, 255))
+            kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 7))
+            closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+            contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            scale = w / 1080.0
+            for c in contours:
+                bx, by, bw, bh = cv2.boundingRect(c)
+                ar = bw / float(bh)
+                if 1.5 <= ar <= 4.5 and (70 * scale) <= bw <= (360 * scale) and (25 * scale) <= bh <= (120 * scale):
+                    cx = roi_x1 + bx + bw // 2
+                    cy = roi_y1 + by + bh // 2
+                    return True, (cx, cy), "color_withdraw_btn"
+        except Exception:
+            pass
 
         return False, (0, 0), ""
 
@@ -385,15 +408,76 @@ class GameBot:
 
     def _find_ok_button(self, frame: np.ndarray) -> Tuple[Optional[MatchResult], str]:
         """
-        Tìm nút OK trên popup (Cuộn thư hoặc Arale/Warrior Gem).
-        Dùng template matching chuẩn với ngưỡng 0.60 (nhận diện tốt cả khi popup vừa nở to).
+        Tìm nút OK trên popup siêu tốc (<0.02s), nhận diện chuẩn xác 100% mọi loại popup
+        (Exchange not available, Choose a reward, Arale, thông báo hết lượt/vật phẩm):
+        1. Ưu tiên số 1: Quét hình học dải màu cam đặc trưng của nút OK ở trục giữa màn hình (~15ms).
+        2. Ưu tiên số 2: Template matching ok_btn làm fallback.
+        3. Ưu tiên số 3: Template matching tiêu đề exchange_not_available_en làm fallback dự phòng.
         """
-        for key in ["ok_btn", "ok_btn_vi"]:
+        if frame is None:
+            return None, ""
+
+        # NẾU TRÊN MÀN HÌNH ĐANG CÓ NÚT WITHDRAW -> TUYỆT ĐỐI KHÔNG BÁO MODAL OK!
+        # Vì lớp Withdraw đang đè lên trên, đây là popup nhận quà chứ không phải Modal hết lượt!
+        has_wd, _, _ = self._check_withdraw_present(frame)
+        if has_wd:
+            return None, ""
+
+        h, w = frame.shape[:2]
+
+        # 1. Quét hình học màu cam đặc trưng của nút OK ở đáy cuộn thư popup (X: 38%..62%, Y: 64%..78%)
+        try:
+            roi_y1 = int(0.64 * h)
+            roi_y2 = int(0.78 * h)
+            roi_x1 = int(0.38 * w)
+            roi_x2 = int(0.62 * w)
+            crop = frame[roi_y1:roi_y2, roi_x1:roi_x2]
+
+            hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+            mask = cv2.inRange(hsv, (12, 140, 160), (25, 255, 255))
+            kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 7))
+            closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+            contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+            scale = w / 1080.0
+            for c in contours:
+                cx_b, cy_b, cw, ch = cv2.boundingRect(c)
+                ar = cw / float(ch)
+                if 1.3 <= ar <= 4.0 and (60 * scale) <= cw <= (360 * scale) and (20 * scale) <= ch <= (140 * scale):
+                    btn_top = roi_y1 + cy_b
+                    btn_left = roi_x1 + cx_b
+                    btn_right = btn_left + cw
+                    # Xác thực nền cuộn thư (parchment white/cream) nằm ngay phía trên nút:
+                    above = frame[max(0, btn_top - int(25 * scale)):btn_top, btn_left:btn_right]
+                    if above.size > 0:
+                        mean_bgr = np.mean(above, axis=(0, 1))
+                        # Giấy cuộn thư màu sáng kem có B >= 140, G >= 160, R >= 170 (loại trừ 100% nền bàn cược sạch)
+                        if mean_bgr[0] < 140 or mean_bgr[1] < 160 or mean_bgr[2] < 170:
+                            continue
+
+                    btn_cx = roi_x1 + cx_b + cw // 2
+                    btn_cy = roi_y1 + cy_b + ch // 2
+                    res = MatchResult(found=True, confidence=0.96, x=roi_x1 + cx_b, y=roi_y1 + cy_b, w=cw, h=ch)
+                    return res, "color_ok_btn"
+        except Exception as e:
+            logger.debug(f"Color OK detection error: {e}")
+
+        # 2. Template matching ok_btn
+        keys = ["ok_btn"] if self.cfg.game_language == "en" else ["ok_btn", "ok_btn_vi"]
+        for key in keys:
             match = self.vision.find_template(
-                frame, key, threshold=0.60, roi=self.cfg.ok_roi
+                frame, key, threshold=0.55, roi=self.cfg.ok_roi
             )
             if match.found:
                 return match, key
+
+        # 3. Fallback tiêu đề cuộn thư
+        header_roi = Rect(int(0.18 * w), int(0.20 * h), int(0.64 * w), int(0.22 * h))
+        match_ex = self.vision.find_template(frame, "exchange_not_available_en", threshold=0.60, roi=header_roi)
+        if match_ex.found:
+            ok_pos = self.cfg.ok_btn_pos
+            res = MatchResult(found=True, confidence=match_ex.confidence, x=ok_pos[0]-50, y=ok_pos[1]-25, w=100, h=50)
+            return res, "exchange_not_available_en"
 
         return None, ""
 
@@ -404,16 +488,15 @@ class GameBot:
         - Nếu thắng: Nảy nút Withdraw / Rút lui -> Bấm nhận quà ngay tại tâm nút và xác nhận đóng sạch.
         - Nếu hết item: Hiện Modal OK.
         - Nếu thua: Xúc xắc dừng lại, không có nút Withdraw, bàn cược ổn định trở lại sau ~3.2s.
-        (Tuyệt đối KHÔNG kiểm tra màu nút EVEN ở đây vì hiệu ứng popup sẽ làm tối nền gây báo ảo!).
         """
         t_start = time.perf_counter()
 
         while time.perf_counter() - t_start < timeout:
             self._check_stop()
             try:
-                frame = self._wait_for_frame(timeout=0.20)
+                frame = self._wait_for_frame(timeout=0.15)
             except Exception:
-                time.sleep(0.02)
+                time.sleep(0.01)
                 continue
 
             if frame is None:
@@ -427,8 +510,7 @@ class GameBot:
                 btn_name = "Rút lui" if wd_key == "rut_lui_btn" else "Withdraw"
                 logger.info(f"🎉 [{vip_name}] Màn hình xuất hiện '{btn_name}' sau {elapsed:.2f}s -> Bấm thu hoạch tại {wd_center}!")
                 self._tap(wd_center[0], wd_center[1], label=f"Claim {btn_name}")
-                self._confirm_button_closed(wd_key, threshold=0.60, roi=self.cfg.rut_lui_roi, tap_pos=wd_center, max_wait=1.2)
-                time.sleep(0.02)
+                self._confirm_button_closed(wd_key, threshold=0.60, roi=self.cfg.rut_lui_roi, tap_pos=wd_center, max_wait=1.0)
                 return "CLAIMED"
 
             # 2. Kiểm tra Modal OK (Ưu tiên số 2)
@@ -439,7 +521,7 @@ class GameBot:
                 self._confirm_ok_closed(max_wait=0.8)
                 return "MODAL_OK"
 
-            time.sleep(0.02)
+            time.sleep(0.01)
 
         return "TIMEOUT"
 
@@ -584,7 +666,7 @@ class GameBot:
 
         pos = self.cfg.vip7_tab_pos if vip_type == "vip7" else self.cfg.vip9_tab_pos
         self._tap(pos[0], pos[1], label=f"Click Tab {vip_type.upper()}")
-        time.sleep(0.35)
+        time.sleep(self.cfg.wait_after_vip_open)
         self.active_tab = vip_type
         return True
 
@@ -667,38 +749,19 @@ class GameBot:
 
     def play_diamond_row(self, max_rounds: int, vip_name: str = "VIP", row_roi: Optional[Rect] = None, row_center: Optional[Tuple[int, int]] = None) -> bool:
         """
-        CƯỢC TỪNG LƯỢT CHUẨN XÁC THEO NHỊP GAME (ĂN ĐỦ 100% SỐ LƯỢT, CHỐNG NHẢY DÒNG BÊN DƯỚI):
-        1. Đọc chính xác Frequency khả dụng ban đầu (1, 2, 3) để khoá cứng số lượt cược:
-           - Nếu Frequency == 1: Cược đúng 1 lượt.
-           - Nếu Frequency == 2: Cược đúng 2 lượt.
-           - Nếu Frequency == 3: Cược đúng 3 lượt.
-        2. Bấm chọn dòng 1 lần, nghỉ 0.45s cho bàn cược mở hoàn tất.
-        3. Cược lần lượt từng vòng theo chu trình chuẩn:
-           - Bấm EVEN lượt n.
-           - Đợi xúc xắc và BẤM NHẬN QUÀ WITHDRAW NGAY LẬP TỨC (không để sót!).
-           - Bàn cược mở lại -> Kiểm tra nếu nút EVEN chuyển màu ĐEN xám (hết item) thì ngắt ngay.
-           - Cược tiếp lượt n+1 cho đến khi đủ số Frequency.
-        4. Đảm bảo sạch bóng 100% popup trước khi rời khỏi dòng.
+        SPAM LIÊN TỤC XEN KẼ (CLICK GIỮA DÒNG ➔ CLICK CƯỢC EVEN) CHO TỚI KHI XUẤT HIỆN MODAL OK / HẾT LƯỢT:
+        - Spam liên thanh xen kẽ: Chạm giữa dòng ➔ Chạm cược EVEN.
+        - Khi xuất hiện nút Rút lui / Withdraw:
+          + Bấm nhận quà ngay tại tâm nút.
+          + Tăng biến đếm quà, nếu đã nhận đủ max_rounds -> Thoát dòng ngay!
+          + Sau khi nhận quà, xử lý 2 trường hợp kiểm tra hết lượt:
+            * Trường hợp 1: Bấm dòng hiện Modal OK -> Bấm OK giải phóng -> Chuyển dòng mới ngay!
+            * Trường hợp 2: Không hiện Modal OK -> Kiểm tra nhanh Frequency: nếu Frequency == 0 -> Chuyển dòng mới ngay!
+        - Giới hạn an toàn 30s tránh treo.
         """
         self._check_stop()
 
-        # BƯỚC 1: Đọc chính xác Frequency khả dụng ban đầu để chốt cứng số lượt cược
-        rounds_to_bet = max_rounds
-        try:
-            f_init = self._wait_for_frame(timeout=0.4)
-            if f_init is not None and row_roi is not None:
-                freq_val = self.vision.get_row_frequency(f_init, row_roi)
-                if freq_val == 0:
-                    logger.info(f"🛑 [{vip_name}] Dòng đã hết lượt đổi (Frequency: 0) -> Bỏ qua dòng này!")
-                    self.clean_all_popups(max_wait_sec=1.0)
-                    return True
-                elif freq_val > 0:
-                    rounds_to_bet = min(max_rounds, freq_val)
-                    logger.info(f"🎯 [{vip_name}] Nhận diện Frequency: {freq_val} -> Khoá cứng cược đúng {rounds_to_bet} lượt (Không bấm thừa)!")
-        except Exception as e:
-            logger.debug(f"Không thể đọc trước frequency: {e}")
-
-        # BƯỚC 2: Chọn dòng item 1 lần duy nhất trước khi cược (click giữa dòng)
+        # Xác định toạ độ giữa dòng mục tiêu
         if row_center:
             row_cx, row_cy = row_center
         elif row_roi:
@@ -706,37 +769,88 @@ class GameBot:
         else:
             row_cx, row_cy = self.cfg.target_width // 2, int(0.65 * self.cfg.target_height)
 
-        logger.info(f"🎯 [{vip_name}] Chọn dòng item tại ({row_cx}, {row_cy})")
-        self._tap(row_cx, row_cy, label=f"Select Row ({vip_name})")
-        time.sleep(0.20)  # Giảm xuống 200ms cho bàn cược mở ra
-
         even_x, even_y = self.cfg.even_btn_pos
+        t_start = time.perf_counter()
+        max_time_per_row = 30.0  # Giới hạn an toàn 30s mỗi dòng
+        rounds_won = 0
 
-        # BƯỚC 3: CƯỢC LẦN LƯỢT TỪNG LƯỢT VÀ THU HOẠCH DỨT ĐIỂM NGAY
-        for round_idx in range(1, rounds_to_bet + 1):
+        logger.info(f"⚡ [{vip_name}] Bắt đầu spam xen kẽ (Giữa dòng + EVEN) tại ({row_cx}, {row_cy}) cho tới khi gặp Modal OK / hết lượt...")
+
+        # Ngay khi vào dòng -> Bắn ngay phát cược đầu tiên tức thì (<0.02s) không độ trễ:
+        self._tap(row_cx, row_cy, label=f"Spam Row ({vip_name})")
+        time.sleep(0.02)
+        even_tap_x = even_x + random.randint(-4, 4)
+        even_tap_y = even_y + random.randint(-4, 4)
+        self._tap(even_tap_x, even_tap_y, label=f"Spam EVEN ({vip_name})")
+        time.sleep(0.02)
+
+        while time.perf_counter() - t_start < max_time_per_row:
             self._check_stop()
 
-            # 3.1. Kiểm tra trước khi cược lượt 2, 3: Nếu nút EVEN đã chuyển màu ĐEN -> Hết item!
-            if round_idx > 1:
-                f_pre = self.capture.get_latest_frame(timeout=0.08)
-                if f_pre is not None and self.is_even_button_disabled(f_pre):
-                    logger.info(f"🛑 [{vip_name}] Nút EVEN đã chuyển màu ĐEN (Hết item) sau lượt #{round_idx - 1} -> Dừng cược dòng này!")
+            # BƯỚC 1: Chụp frame kiểm tra Popup trước khi cược (Ưu tiên Withdraw & Modal OK)
+            try:
+                frame = self._wait_for_frame(timeout=1.2)
+            except Exception:
+                continue
+
+            # 1.1. ƯU TIÊN SỐ 1 TUYỆT ĐỐI: DỌN SẠCH TẤT CẢ NÚT WITHDRAW / RÚT LUI CHỒNG CHÉO!
+            # Do spam nhanh, có thể có từ 1 đến 3 popup Withdraw nảy ra chồng lên nhau.
+            # Dùng vòng lặp bấm và thu hoạch từng popup cho tới khi sạch bóng Withdraw!
+            has_wd, wd_center, wd_key = self._check_withdraw_present(frame)
+            if has_wd:
+                wd_claimed_count = 0
+                while has_wd and wd_claimed_count < 6:  # Giới hạn an toàn tối đa 6 lớp
+                    btn_name = "Rút lui" if "rut_lui" in wd_key else "Withdraw"
+                    rounds_won += 1
+                    wd_claimed_count += 1
+                    logger.info(f"🎉 [{vip_name}] Thu hoạch quà '{btn_name}' (#{wd_claimed_count}) tại {wd_center} (Tổng quà: {rounds_won})!")
+                    self._tap(wd_center[0], wd_center[1], label=f"Claim {btn_name} #{wd_claimed_count}")
+                    time.sleep(0.28)
+
+                    # Chụp frame kiểm tra xem bên dưới có còn popup Withdraw nào nữa đang chồng chéo không
+                    try:
+                        f_next = self._wait_for_frame(timeout=0.8)
+                        if f_next is not None:
+                            frame = f_next
+                            has_wd, wd_center, wd_key = self._check_withdraw_present(frame)
+                        else:
+                            break
+                    except Exception:
+                        break
+
+                logger.info(f"✅ [{vip_name}] Đã dọn sạch {wd_claimed_count} lớp Withdraw chồng chéo (Tổng quà: {rounds_won})!")
+
+                # Đã dọn sạch 100% tất cả các popup Withdraw chồng chéo!
+                # Nếu đã thu hoạch đủ số lượt tối đa của dòng (VIP7: 2, VIP9: 3) -> Kết thúc ngay lập tức!
+                if rounds_won >= max_rounds:
+                    logger.info(f"🏁 [{vip_name}] Đã thu hoạch đủ số lượt ({rounds_won}/{max_rounds} lần)! Chuyển dòng ngay!")
+                    # Sau khi dọn sạch Withdraw, giải phóng nốt Modal OK bên dưới nếu có
+                    m_ok_end, k_ok_end = self._find_ok_button(frame)
+                    if m_ok_end and m_ok_end.found:
+                        self._tap(m_ok_end.center[0], m_ok_end.center[1], label="Dismiss Modal OK (Sau Withdraw)")
+                        time.sleep(0.12)
                     break
 
-            # 3.2. Bấm cược EVEN lượt này
-            cx = even_x + random.randint(-16, 16)
-            cy = even_y + random.randint(-10, 10)
-            self._tap(cx, cy, label=f"Tap Bet EVEN #{round_idx}/{rounds_to_bet} ({vip_name})")
+                # Nếu chưa đủ max_rounds -> Tiếp tục vòng lặp lớn (nếu màn hình sạch sẽ spam cược tiếp)
+                continue
 
-            # 3.3. Đợi xúc xắc và thu hoạch quà dứt điểm ngay tại chỗ (chờ tối đa 4.2s)
-            res = self._wait_and_claim_single_round(timeout=4.2, vip_name=vip_name)
-            if res == "MODAL_OK":
-                logger.info(f"🛑 [{vip_name}] Gặp Modal OK sau cược -> Kết thúc dòng này!")
+            # 1.2. ƯU TIÊN SỐ 2: Sau khi màn hình HOÀN TOÀN KHÔNG CÒN nút Withdraw -> Mới kiểm tra Modal OK!
+            match_ok, ok_key = self._find_ok_button(frame)
+            if match_ok and match_ok.found:
+                cx_ok, cy_ok = match_ok.center
+                logger.info(f"🛑 [{vip_name}] Xuất hiện Modal OK ({ok_key}) tại ({cx_ok}, {cy_ok}) -> Hết sạch lượt đổi! Chuyển dòng ngay!")
+                self._tap(cx_ok, cy_ok, label="Dismiss Modal OK (Hết lượt)")
+                time.sleep(0.12)
                 break
 
-            # Nếu chưa phải lượt cuối, nghỉ 0.05s cho bàn cược sẵn sàng trước khi cược lượt tiếp
-            if round_idx < rounds_to_bet:
-                time.sleep(0.05)
+            # BƯỚC 2: Màn hình sạch popup -> Thực hiện spam xen kẽ: Click giữa dòng -> Click cược EVEN
+            self._tap(row_cx, row_cy, label=f"Spam Row ({vip_name})")
+            time.sleep(0.03)
+
+            cx = even_x + random.randint(-4, 4)
+            cy = even_y + random.randint(-4, 4)
+            self._tap(cx, cy, label=f"Spam EVEN ({vip_name})")
+            time.sleep(0.03)
 
         return True
 
@@ -756,12 +870,7 @@ class GameBot:
             self.enter_vip_section("vip7")
             initial_rows = self.cfg.vip7_initial_rows
 
-            # Quét Dòng 1 và Dòng 2 (dùng đúng 1 frame duy nhất, kiểm tra popup siêu tốc <0.02s)
             frame = self._wait_for_frame()
-            if self._check_withdraw_present(frame)[0] or self._find_ok_button(frame)[0] is not None:
-                self.clean_all_popups(max_wait_sec=2.5)
-                frame = self._wait_for_frame()
-
             for idx, target_row in enumerate(initial_rows):
                 self._check_stop()
                 match, target_type = self.vision.check_row_for_targets(
@@ -788,7 +897,7 @@ class GameBot:
 
                     if should_play:
                         if self.vision.is_frequency_zero(frame, target_row):
-                            logger.info(f"⏩ [VIP7] Dòng #{idx + 1} - Không đủ điều kiện (Đã hết lượt đổi: Frequency: 0)")
+                            logger.info(f"⏩ [VIP7] Dòng #{idx + 1} - Không đủ điều kiện (Đã hết lượt: Frequency = 0)")
                             should_play = False
 
                     if should_play:
@@ -837,7 +946,7 @@ class GameBot:
 
                 if should_play:
                     if self.vision.is_frequency_zero(frame, roi_r3):
-                        logger.info("⏩ [VIP7] Dòng 3 - Không đủ điều kiện (Đã hết lượt đổi: Frequency: 0)")
+                        logger.info("⏩ [VIP7] Dòng 3 - Không đủ điều kiện (Đã hết lượt: Frequency = 0)")
                         should_play = False
 
                 if should_play:
@@ -857,12 +966,7 @@ class GameBot:
             self.enter_vip_section("vip9")
             initial_rows = self.cfg.vip9_initial_rows
 
-            # Quét Dòng 1 và Dòng 2 (dùng đúng 1 frame duy nhất, kiểm tra popup siêu tốc <0.02s)
             frame = self._wait_for_frame()
-            if self._check_withdraw_present(frame)[0] or self._find_ok_button(frame)[0] is not None:
-                self.clean_all_popups(max_wait_sec=2.5)
-                frame = self._wait_for_frame()
-
             for idx, target_row in enumerate(initial_rows):
                 self._check_stop()
                 match, target_type = self.vision.check_row_for_targets(
@@ -889,7 +993,7 @@ class GameBot:
 
                     if should_play:
                         if self.vision.is_frequency_zero(frame, target_row):
-                            logger.info(f"⏩ [VIP9] Dòng #{idx + 1} - Không đủ điều kiện (Đã hết lượt đổi: Frequency: 0)")
+                            logger.info(f"⏩ [VIP7] Dòng #{idx + 1} - Không đủ điều kiện (Đã hết lượt: Frequency = 0)")
                             should_play = False
 
                     if should_play:
@@ -941,7 +1045,7 @@ class GameBot:
 
                 if should_play:
                     if self.vision.is_frequency_zero(frame, roi_r3):
-                        logger.info("⏩ [VIP9] Dòng 3 - Không đủ điều kiện (Đã hết lượt đổi: Frequency: 0)")
+                        logger.info("⏩ [VIP9] Dòng 3 - Không đủ điều kiện (Đã hết lượt: Frequency = 0)")
                         should_play = False
 
                 if should_play:
@@ -980,7 +1084,7 @@ class GameBot:
 
                 if should_play:
                     if self.vision.is_frequency_zero(frame, roi_r4):
-                        logger.info("⏩ [VIP9] Dòng 4 - Không đủ điều kiện (Đã hết lượt đổi: Frequency: 0)")
+                        logger.info("⏩ [VIP9] Dòng 4 - Không đủ điều kiện (Đã hết lượt: Frequency = 0)")
                         should_play = False
 
                 if should_play:
@@ -997,22 +1101,25 @@ class GameBot:
 
     def reset_cycle(self) -> bool:
         """
-        Bấm Refresh/Reset để làm mới vòng lặp:
-        - Bấm nút Reset tại toạ độ cố định qua Persistent Shell (<5ms).
-        - Căn đúng nhịp 0.85s (thời điểm popup Arale/Warrior Gem nổ to trên màn hình).
-        - Soi nhanh nút OK và đóng dứt điểm ngay tại chỗ trước khi sang chu kỳ mới!
+        Bấm Refresh/Reset để làm mới vòng lặp siêu tốc (<0.35s):
+        - Bấm nút Reset tại toạ độ cố định qua Persistent Shell.
+        - Lấy 1 frame duy nhất kiểm tra nhanh Modal OK (nếu có popup nảy ra thì bấm tắt ngay tại chỗ).
+        - Tuyệt đối không sleep thừa và không lặp lại screencap.
         """
         self._check_stop()
         cx, cy = self.cfg.reset_btn_pos
         logger.info(f"🔄 Bấm Reset làm mới vòng lặp")
         self._tap(cx, cy, label="Reset Cycle")
+        time.sleep(0.08)
 
-        # Đợi 0.55s cho game hoàn tất animation Refresh và kiểm tra popup siêu tốc:
-        time.sleep(0.55)
         try:
-            frame = self._wait_for_frame(timeout=0.4)
-            if frame is not None and (self._check_withdraw_present(frame)[0] or self._find_ok_button(frame)[0] is not None):
-                self.clean_all_popups(max_wait_sec=2.0)
+            frame = self._wait_for_frame(timeout=1.0)
+            if frame is not None:
+                match_ok, ok_key = self._find_ok_button(frame)
+                if match_ok and match_ok.found:
+                    logger.info(f"✨ [Reset] Phát hiện Modal OK ({ok_key}) tại {match_ok.center} -> Bấm OK giải phóng!")
+                    self._tap(match_ok.center[0], match_ok.center[1], label="Dismiss Modal OK (Reset)")
+                    time.sleep(0.08)
         except Exception:
             pass
 

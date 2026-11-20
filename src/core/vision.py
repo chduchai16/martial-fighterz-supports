@@ -152,14 +152,14 @@ class VisionEngine:
         self,
         frame: np.ndarray,
         row_roi: Rect,
-        min_threshold: float = 0.75
+        min_threshold: float = 0.72
     ) -> MatchResult:
         """
         Kiểm tra một dòng cụ thể xem có chứa Kim Cương hay không.
-        So khớp song song 'kim_cuong' và 'kim_cuong_inner' để chống trượt khi icon có hiệu ứng lấp lánh/chớp sáng.
+        So khớp song song 'kim_cuong', 'kim_cuong_inner', 'kim_cuong_clean_en' để chống trượt khi icon có hiệu ứng lấp lánh/chớp sáng.
         """
         best_match = MatchResult(found=False, confidence=0.0)
-        for key in ["kim_cuong", "kim_cuong_inner"]:
+        for key in ["kim_cuong", "kim_cuong_inner", "kim_cuong_clean_en"]:
             match = self.find_template(
                 frame=frame,
                 template_key_or_path=key,

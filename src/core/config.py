@@ -99,9 +99,9 @@ class BotConfig:
     scrcpy_max_fps: int = 30
     scrcpy_bitrate: int = 8000000
     
-    # Template matching thresholds (Kim Cương >= 0.75 an toàn chống trượt khi lấp lánh)
+    # Template matching thresholds (Kim Cương >= 0.72 an toàn chống trượt khi lấp lánh)
     default_threshold: float = 0.80
-    diamond_threshold: float = 0.75  # Ngưỡng nhận diện Kim Cương >= 0.75 (an toàn, vật phẩm khác chỉ đạt <= 0.52)
+    diamond_threshold: float = 0.72  # Ngưỡng nhận diện Kim Cương >= 0.72 (chống trượt khi có animation lấp lánh)
     button_threshold: float = 0.78
     rut_lui_threshold: float = 0.72  # Ngưỡng nhận diện nút Rút lui (kèm ROI chống nhận diện nhầm)
     ok_threshold: float = 0.76
@@ -111,7 +111,7 @@ class BotConfig:
 
     # Tuỳ chọn xả Coin 300k và Ngôn ngữ game
     dump_coin_300k: bool = True  # Tự động xả Coin 300k khi input item > 30
-    coin_threshold: float = 0.75  # Ngưỡng nhận diện reward 300,000 Coin (đặt 0.75 an toàn, chống trượt)
+    coin_threshold: float = 0.82  # Ngưỡng nhận diện reward 300,000 Coin (>= 0.82 để tuyệt đối không nhận nhầm sang dòng Kim Cương)
     game_language: str = "auto"  # "auto", "vi", "en"
 
     # Số lần nhận quà tối đa cho mỗi dòng item
@@ -127,7 +127,7 @@ class BotConfig:
     round_claim_timeout: float = 60.0   # Chờ nút Withdraw hoặc popup OK tối đa 60s (1 phút)
     reset_api_timeout: float = 8.0      # Chờ API Reset tối đa 8s
     wait_after_tap: float = 0.04        # Giảm còn 40ms
-    wait_after_vip_open: float = 0.25   # Đợi 250ms cho tab VIP chuyển cảnh ổn định
+    wait_after_vip_open: float = 0.35   # Đợi 350ms cho tab VIP chuyển cảnh ổn định
     wait_after_even_odd: float = 0.04   # Giảm còn 40ms sau khi bấm Even/Odd
     wait_after_rut_lui: float = 0.05    # Giảm còn 50ms sau khi bấm Rút lui
     wait_after_reset: float = 0.20      # Giảm còn 200ms sau khi bấm Reset
@@ -313,12 +313,12 @@ class BotConfig:
 
     @property
     def ok_roi(self) -> Rect:
-        """Vùng xuất hiện nút OK (bao quát cả popup nhỏ y=1334 lẫn popup Arale y=1685, Y từ 62% đến 92%)."""
+        """Vùng xuất hiện nút OK chuẩn xác ở đáy cuộn thư popup (Y từ 62% đến 80%, X từ 35% đến 65%)."""
         return Rect(
-            x=int(0.20 * self.target_width),
+            x=int(0.35 * self.target_width),
             y=int(0.62 * self.target_height),
-            w=int(0.60 * self.target_width),
-            h=int(0.30 * self.target_height)
+            w=int(0.30 * self.target_width),
+            h=int(0.18 * self.target_height)
         )
 
     @property
