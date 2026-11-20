@@ -428,7 +428,7 @@ class GameBot:
                 logger.info(f"🎉 [{vip_name}] Màn hình xuất hiện '{btn_name}' sau {elapsed:.2f}s -> Bấm thu hoạch tại {wd_center}!")
                 self._tap(wd_center[0], wd_center[1], label=f"Claim {btn_name}")
                 self._confirm_button_closed(wd_key, threshold=0.60, roi=self.cfg.rut_lui_roi, tap_pos=wd_center, max_wait=1.2)
-                time.sleep(0.12)
+                time.sleep(0.02)
                 return "CLAIMED"
 
             # 2. Kiểm tra Modal OK (Ưu tiên số 2)
@@ -708,7 +708,7 @@ class GameBot:
 
         logger.info(f"🎯 [{vip_name}] Chọn dòng item tại ({row_cx}, {row_cy})")
         self._tap(row_cx, row_cy, label=f"Select Row ({vip_name})")
-        time.sleep(0.45)  # Chờ 450ms cho game mở bàn cược trọn vẹn
+        time.sleep(0.20)  # Giảm xuống 200ms cho bàn cược mở ra
 
         even_x, even_y = self.cfg.even_btn_pos
 
@@ -718,7 +718,7 @@ class GameBot:
 
             # 3.1. Kiểm tra trước khi cược lượt 2, 3: Nếu nút EVEN đã chuyển màu ĐEN -> Hết item!
             if round_idx > 1:
-                f_pre = self.capture.get_latest_frame(timeout=0.15)
+                f_pre = self.capture.get_latest_frame(timeout=0.08)
                 if f_pre is not None and self.is_even_button_disabled(f_pre):
                     logger.info(f"🛑 [{vip_name}] Nút EVEN đã chuyển màu ĐEN (Hết item) sau lượt #{round_idx - 1} -> Dừng cược dòng này!")
                     break
@@ -734,9 +734,9 @@ class GameBot:
                 logger.info(f"🛑 [{vip_name}] Gặp Modal OK sau cược -> Kết thúc dòng này!")
                 break
 
-            # Nếu chưa phải lượt cuối, nghỉ nhẹ 0.15s cho bàn cược mở lại trước khi cược lượt tiếp
+            # Nếu chưa phải lượt cuối, nghỉ 0.05s cho bàn cược sẵn sàng trước khi cược lượt tiếp
             if round_idx < rounds_to_bet:
-                time.sleep(0.15)
+                time.sleep(0.05)
 
         return True
 
