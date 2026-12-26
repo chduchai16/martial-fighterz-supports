@@ -172,19 +172,6 @@ class VisionEngine:
         best_match.found = bool(best_match.confidence >= min_threshold)
         return best_match
 
-    def is_input_zero(self, frame: np.ndarray, row_roi: Rect) -> bool:
-        """
-        Kiểm tra số lượng nguyên liệu đầu vào ở ô avatar bên trái có phải là số 0 không.
-        row_roi: Ô phần thưởng bên phải của dòng.
-
-        Quy tắc cấu trúc chữ số game:
-        1. Quét dải chân avatar: Y [cy_reward - 100 .. cy_reward + 120], X [120 .. 220].
-        2. Chữ số 0 khớp template input_zero với ngưỡng >= 0.82.
-        3. Phân biệt số 0 đơn lẻ (= 0) với các số 10, 20, 30, 40...:
-           - Số 10, 20, 30...: Chữ số 0 nằm ở hàng đơn vị (bên phải), BÊN TRÁI NÓ có chữ số hàng chục (1, 2, 3...) màu vàng!
-           - Số 0 đơn lẻ: BÊN TRÁI NÓ là cành ngôi sao xanh / nền rác, pixel màu vàng rất ít (< 120px).
-           -> Nếu bên trái số 0 có pixel chữ số màu vàng (>= 120px) -> Là số 10, 20, 30... -> Trả về False!
-        """
     def _extract_digit_boxes(self, frame: np.ndarray, row_roi: Rect) -> Tuple[np.ndarray, List[Tuple[int, int, int, int]]]:
         """
         Trích xuất cụm box chữ số số lượng chân avatar:
@@ -256,63 +243,105 @@ class VisionEngine:
 
     def is_input_zero(self, frame: np.ndarray, row_roi: Rect) -> bool:
         """
-        Kiểm tra ô avatar có số lượng = 0 hay không:
-        1. Phải có duy nhất 1 chữ số ở chân avatar.
-        2. Chữ số đó phải có cấu trúc hình học lỗ rỗng màu đen ở tâm.
-        3. Phân biệt với số 9: Số 0 là vòng tròn đối xứng đều ở nửa dưới (tỉ lệ pixel vàng trái/phải >= 0.88),
-           trong khi số 9 có đuôi thò sang phải và nửa dưới bên trái rỗng (tỉ lệ < 0.75).
-        4. Phân biệt với số 6: Số 0 có vòng cung vàng khép kín ở góc trên bên phải (top_right_yellow >= 35),
-           trong khi số 6 có đuôi vểnh sang trái nên góc trên bên phải rỗng (< 25px vàng).
+        Kiểm tra ô avatar có số lượng nguyên liệu = 0 hay không:
+        1. Trích xuất digit boxes chân avatar: Nếu có > 1 chữ số (10, 20, 45, 3152...) -> Chắc chắn KHÔNG PHẢI số 0 đơn lẻ!
+        2. So khớp template chuẩn 'input_zero' trong dải chân avatar: Y [cy - 100 .. cy + 120], X [120 .. 220].
+           Nếu conf >= 0.78:
+           - Kiểm tra bên trái chữ số 0 (zx - 28px .. zx - 2px): nếu có pixel chữ số vàng >= 120px (10, 20, 30...) -> False.
+           -> Thỏa mãn: Đây là số 0 đơn lẻ -> True!
+        3. Fallback phân tích hình học chữ số qua contour (_extract_digit_boxes):
+           - Phải có đúng 1 chữ số duy nhất.
+           - Tâm chữ số phải có lỗ rỗng màu đen (black_cnt >= 12).
+           - Nửa dưới chữ số phải có tính đối xứng tròn (symmetry_ratio >= 0.85).
         """
-        strip, digits = self._extract_digit_boxes(frame, row_roi)
-        if len(digits) != 1:
+        if frame is None:
             return False
 
-        bx, by, bw, bh = digits[0]
-        patch = strip[by:by + bh, bx:bx + bw]
-        py, px = patch.shape[0] // 2, patch.shape[1] // 2
-        center_area = patch[max(0, py - 3):min(patch.shape[0], py + 4), max(0, px - 3):min(patch.shape[1], px + 4)]
-        if center_area.size == 0:
+        h, w = frame.shape[:2]
+        scale = w / 1080.0
+        cy_reward = row_roi.y + row_roi.h // 2
+
+        y1 = max(0, int(cy_reward - 100 * scale))
+        y2 = min(h, int(cy_reward + 120 * scale))
+        x1 = int(120 * scale)
+        x2 = int(220 * scale)
+
+        search_strip = frame[y1:y2, x1:x2]
+        if search_strip.size == 0:
             return False
 
-        black_cnt = np.count_nonzero((center_area[:, :, 0] < 65) & (center_area[:, :, 1] < 65) & (center_area[:, :, 2] < 65))
-        if black_cnt < 12:
+        # 1. ƯU TIÊN SỐ 1: So khớp template chuẩn 'input_zero' trong dải chân avatar
+        # Template matching là chuẩn xác nhất, không bị đánh lừa bởi nhiễu viền contour avatar
+        tpl = self._raw_templates.get("input_zero")
+        if tpl is not None:
+            if abs(scale - 1.0) > 0.05:
+                tpl = cv2.resize(tpl, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+
+            if search_strip.shape[0] >= tpl.shape[0] and search_strip.shape[1] >= tpl.shape[1]:
+                res = cv2.matchTemplate(search_strip, tpl, cv2.TM_CCOEFF_NORMED)
+                _, max_val, _, max_loc = cv2.minMaxLoc(res)
+                if max_val >= 0.78:
+                    zx, zy = max_loc
+                    tw, th = tpl.shape[1], tpl.shape[0]
+                    lower_yellow = np.array([10, 140, 160], dtype=np.uint8)
+                    upper_yellow = np.array([35, 255, 255], dtype=np.uint8)
+
+                    # Kiểm tra chữ số hàng chục bên trái (10, 20, 30...)
+                    left_x1 = max(0, zx - int(28 * scale))
+                    left_x2 = max(0, zx - int(2 * scale))
+                    has_tens_digit = False
+                    if left_x2 > left_x1:
+                        crop_l = search_strip[zy:zy + th, left_x1:left_x2]
+                        if crop_l.size > 0:
+                            mask_l = cv2.inRange(cv2.cvtColor(crop_l, cv2.COLOR_BGR2HSV), lower_yellow, upper_yellow)
+                            if np.count_nonzero(mask_l) >= int(120 * (scale * scale)):
+                                has_tens_digit = True
+
+                    if not has_tens_digit:
+                        return True
+                    else:
+                        # Có chữ số hàng chục rõ ràng bên trái (10, 20, 30...) -> chắc chắn KHÔNG PHẢI 0 đơn lẻ!
+                        return False
+
+        # 2. Nếu template không khớp mạnh, trích xuất digit boxes
+        strip_d, digits = self._extract_digit_boxes(frame, row_roi)
+        if len(digits) > 1:
             return False
 
-        h_p, w_p = patch.shape[:2]
-        scale = frame.shape[1] / 1080.0
+        # 3. Fallback nhận diện hình học viền contour
+        if len(digits) == 1:
+            bx, by, bw, bh = digits[0]
+            patch = strip_d[by:by + bh, bx:bx + bw]
+            py, px = patch.shape[0] // 2, patch.shape[1] // 2
+            center_area = patch[max(0, py - 3):min(patch.shape[0], py + 4), max(0, px - 3):min(patch.shape[1], px + 4)]
+            if center_area.size > 0:
+                black_cnt = np.count_nonzero((center_area[:, :, 0] < 65) & (center_area[:, :, 1] < 65) & (center_area[:, :, 2] < 65))
+                if black_cnt >= 12:
+                    h_p = patch.shape[0]
+                    bottom_patch = patch[int(0.40 * h_p):, :]
+                    mid_x = bottom_patch.shape[1] // 2
+                    hsv_b = cv2.cvtColor(bottom_patch, cv2.COLOR_BGR2HSV)
+                    mask_b = cv2.inRange(hsv_b, np.array([12, 160, 160], dtype=np.uint8), np.array([30, 255, 255], dtype=np.uint8))
+                    cnt_l = np.count_nonzero(mask_b[:, :mid_x])
+                    cnt_r = np.count_nonzero(mask_b[:, mid_x:])
+                    symmetry_ratio = cnt_l / max(1, cnt_r)
+                    if symmetry_ratio >= 0.85:
+                        return True
 
-        # Phân biệt số 0 và số 6: Góc trên bên phải của số 0 là vòng cung vàng đầy đủ (>= 35px),
-        # trong khi số 6 có nét móc sang trái nên góc trên bên phải rỗng (< 25px)
-        top_right = patch[:int(0.35 * h_p), int(0.55 * w_p):]
-        if top_right.size > 0:
-            hsv_tr = cv2.cvtColor(top_right, cv2.COLOR_BGR2HSV)
-            mask_tr = cv2.inRange(hsv_tr, np.array([12, 160, 160], dtype=np.uint8), np.array([30, 255, 255], dtype=np.uint8))
-            if np.count_nonzero(mask_tr) < int(35 * (scale * scale)):
-                return False  # Góc trên bên phải rỗng -> Là số 6, không phải số 0!
-
-        # Phân biệt số 0 và số 9 dựa trên tính đối xứng nửa dưới:
-        bottom_patch = patch[int(0.40 * h_p):, :]
-        mid_x = bottom_patch.shape[1] // 2
-        hsv_b = cv2.cvtColor(bottom_patch, cv2.COLOR_BGR2HSV)
-        mask_b = cv2.inRange(hsv_b, np.array([12, 160, 160], dtype=np.uint8), np.array([30, 255, 255], dtype=np.uint8))
-
-        cnt_l = np.count_nonzero(mask_b[:, :mid_x])
-        cnt_r = np.count_nonzero(mask_b[:, mid_x:])
-        symmetry_ratio = cnt_l / max(1, cnt_r)
-
-        return symmetry_ratio >= 0.88
+        return False
 
     def is_input_greater_than_30(self, frame: np.ndarray, row_roi: Rect) -> bool:
         """
         Kiểm tra số lượng nguyên liệu đầu vào ở ô avatar bên trái có lớn hơn 30 hay không (> 30).
         Quy tắc:
-        1. Cắt strip chân avatar chuẩn xác qua _extract_digit_boxes.
-        2. Phân loại theo số lượng chữ số:
+        1. Nếu is_input_zero là True -> Chắc chắn = 0 (không > 30) -> return False.
+        2. Cắt strip chân avatar chuẩn xác qua _extract_digit_boxes.
+        3. Phân loại theo số lượng chữ số:
            - Số lượng chữ số <= 1 (tức 0..9): Không > 30 -> False.
            - Số lượng chữ số >= 3 (tức >= 100): Chắc chắn > 30 -> True.
            - Số lượng chữ số == 2 (tức 10..99):
              + So khớp chữ số hàng chục với template:
+             + Nếu hàng chục là '0' (conf >= 0.78) -> Không > 30 -> False.
              + Nếu hàng chục là '1' (conf >= 0.78) -> 10..19 -> False.
              + Nếu hàng chục là '2' (conf >= 0.78) -> 20..29 -> False.
              + Nếu hàng chục là '3' (conf >= 0.78) -> 30..39:
@@ -320,6 +349,10 @@ class VisionEngine:
                  Nếu hàng đơn vị khác '0' -> 31..39 -> True.
              + Nếu hàng chục không phải 1, 2, 3 (là 4, 5, 6, 7, 8, 9) -> > 30 -> True.
         """
+        # Nếu đã xác định số lượng = 0 thì tuyệt đối không thể > 30
+        if self.is_input_zero(frame, row_roi):
+            return False
+
         strip, digit_boxes = self._extract_digit_boxes(frame, row_roi)
         num_digits = len(digit_boxes)
 
@@ -346,7 +379,6 @@ class VisionEngine:
             if abs(scale - 1.0) > 0.05:
                 tpl = cv2.resize(tpl, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
             if crop_img.shape[0] < tpl.shape[0] or crop_img.shape[1] < tpl.shape[1]:
-                # Mở rộng canvas nếu crop nhỏ hơn template một chút
                 new_h = max(crop_img.shape[0], tpl.shape[0] + 4)
                 new_w = max(crop_img.shape[1], tpl.shape[1] + 4)
                 padded = np.zeros((new_h, new_w, 3), dtype=np.uint8)
@@ -355,6 +387,32 @@ class VisionEngine:
             res = cv2.matchTemplate(crop_img, tpl, cv2.TM_CCOEFF_NORMED)
             _, max_v, _, _ = cv2.minMaxLoc(res)
             return float(max_v)
+
+        # Kiểm tra tính hợp lệ của box hàng chục: phải có pixel chữ số màu vàng cam
+        lower_yellow = np.array([12, 160, 160], dtype=np.uint8)
+        upper_yellow = np.array([30, 255, 255], dtype=np.uint8)
+        hsv_tens = cv2.cvtColor(crop_tens, cv2.COLOR_BGR2HSV)
+        mask_tens = cv2.inRange(hsv_tens, lower_yellow, upper_yellow)
+        if np.count_nonzero(mask_tens) < int(35 * (scale * scale)):
+            # Box hàng chục không phải chữ số màu vàng (chỉ là viền/nhiễu nền avatar) -> Không > 30!
+            return False
+
+        conf_0_tens = _match_digit_tpl(crop_tens, "input_zero")
+        if conf_0_tens >= 0.75:
+            return False  # Hàng chục là 0 -> không > 30
+
+        # Trích xuất box thứ hai (hàng đơn vị)
+        u_bx, u_by, u_bw, u_bh = digit_boxes[1]
+        uy1 = max(0, u_by - pad)
+        uy2 = min(strip.shape[0], u_by + u_bh + pad)
+        ux1 = max(0, u_bx - pad)
+        ux2 = min(strip.shape[1], u_bx + u_bw + pad)
+        crop_units = strip[uy1:uy2, ux1:ux2]
+        conf_0_units = _match_digit_tpl(crop_units, "input_zero")
+
+        # Nếu hàng đơn vị là 0 và hàng chục cũng có hình dạng 0 (hoặc cụm số lặp 00) -> không > 30!
+        if conf_0_units >= 0.78 and conf_0_tens >= 0.65:
+            return False
 
         conf_1 = _match_digit_tpl(crop_tens, "digit_1")
         if conf_1 >= 0.78:
@@ -367,132 +425,7 @@ class VisionEngine:
         conf_3 = _match_digit_tpl(crop_tens, "digit_3")
         if conf_3 >= 0.78:
             # Hàng chục là 3: Kiểm tra chữ số hàng đơn vị (box thứ hai)
-            u_bx, u_by, u_bw, u_bh = digit_boxes[1]
-            uy1 = max(0, u_by - pad)
-            uy2 = min(strip.shape[0], u_by + u_bh + pad)
-            ux1 = max(0, u_bx - pad)
-            ux2 = min(strip.shape[1], u_bx + u_bw + pad)
-            crop_units = strip[uy1:uy2, ux1:ux2]
-            conf_0 = _match_digit_tpl(crop_units, "input_zero")
-            if conf_0 >= 0.78:
-                return False  # Là số 30 đúng nghĩa -> không > 30
-            return True  # 31..39 -> > 30
-
-        # Hàng chục không phải 1, 2, 3 (là 4, 5, 6, 7, 8, 9) -> chắc chắn > 30
-        return True
-
-        num_digits = len(digit_boxes)
-
-        if num_digits <= 1:
-            return False
-        if num_digits >= 3:
-            return True
-
-        # Đang có đúng 2 chữ số (10..99)
-        # Bóc tách chữ số hàng chục (box đầu tiên) kèm viền đệm 4px
-        t_bx, t_by, t_bw, t_bh = digit_boxes[0]
-        pad = int(4 * scale)
-        py1 = max(0, t_by - pad)
-        py2 = min(strip.shape[0], t_by + t_bh + pad)
-        px1 = max(0, t_bx - pad)
-        px2 = min(strip.shape[1], t_bx + t_bw + pad)
-        crop_tens = strip[py1:py2, px1:px2]
-
-        def _match_digit_tpl(crop_img: np.ndarray, tpl_key: str) -> float:
-            tpl = self._raw_templates.get(tpl_key)
-            if tpl is None:
-                return 0.0
-            if abs(scale - 1.0) > 0.05:
-                tpl = cv2.resize(tpl, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
-            if crop_img.shape[0] < tpl.shape[0] or crop_img.shape[1] < tpl.shape[1]:
-                # Mở rộng canvas nếu crop nhỏ hơn template một chút
-                new_h = max(crop_img.shape[0], tpl.shape[0] + 4)
-                new_w = max(crop_img.shape[1], tpl.shape[1] + 4)
-                padded = np.zeros((new_h, new_w, 3), dtype=np.uint8)
-                padded[:crop_img.shape[0], :crop_img.shape[1]] = crop_img
-                crop_img = padded
-            res = cv2.matchTemplate(crop_img, tpl, cv2.TM_CCOEFF_NORMED)
-            _, max_v, _, _ = cv2.minMaxLoc(res)
-            return float(max_v)
-
-        conf_1 = _match_digit_tpl(crop_tens, "digit_1")
-        if conf_1 >= 0.78:
-            return False  # Hàng chục là 1 (10..19) -> không > 30
-
-        conf_2 = _match_digit_tpl(crop_tens, "digit_2")
-        if conf_2 >= 0.78:
-            return False  # Hàng chục là 2 (20..29) -> không > 30
-
-        conf_3 = _match_digit_tpl(crop_tens, "digit_3")
-        if conf_3 >= 0.78:
-            # Hàng chục là 3: Kiểm tra chữ số hàng đơn vị (box thứ hai)
-            u_bx, u_by, u_bw, u_bh = digit_boxes[1]
-            uy1 = max(0, u_by - pad)
-            uy2 = min(strip.shape[0], u_by + u_bh + pad)
-            ux1 = max(0, u_bx - pad)
-            ux2 = min(strip.shape[1], u_bx + u_bw + pad)
-            crop_units = strip[uy1:uy2, ux1:ux2]
-            conf_0 = _match_digit_tpl(crop_units, "input_zero")
-            if conf_0 >= 0.78:
-                return False  # Là số 30 đúng nghĩa -> không > 30
-            return True  # 31..39 -> > 30
-
-        # Hàng chục không phải 1, 2, 3 (là 4, 5, 6, 7, 8, 9) -> chắc chắn > 30
-        return True
-
-        num_digits = len(digit_boxes)
-
-        if num_digits <= 1:
-            return False
-        if num_digits >= 3:
-            return True
-
-        # Đang có đúng 2 chữ số (10..99)
-        # Bóc tách chữ số hàng chục (box đầu tiên) kèm viền đệm 4px
-        t_bx, t_by, t_bw, t_bh = digit_boxes[0]
-        pad = int(4 * scale)
-        py1 = max(0, t_by - pad)
-        py2 = min(strip.shape[0], t_by + t_bh + pad)
-        px1 = max(0, t_bx - pad)
-        px2 = min(strip.shape[1], t_bx + t_bw + pad)
-        crop_tens = strip[py1:py2, px1:px2]
-
-        def _match_digit_tpl(crop_img: np.ndarray, tpl_key: str) -> float:
-            tpl = self._raw_templates.get(tpl_key)
-            if tpl is None:
-                return 0.0
-            if abs(scale - 1.0) > 0.05:
-                tpl = cv2.resize(tpl, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
-            if crop_img.shape[0] < tpl.shape[0] or crop_img.shape[1] < tpl.shape[1]:
-                # Mở rộng canvas nếu crop nhỏ hơn template một chút
-                new_h = max(crop_img.shape[0], tpl.shape[0] + 4)
-                new_w = max(crop_img.shape[1], tpl.shape[1] + 4)
-                padded = np.zeros((new_h, new_w, 3), dtype=np.uint8)
-                padded[:crop_img.shape[0], :crop_img.shape[1]] = crop_img
-                crop_img = padded
-            res = cv2.matchTemplate(crop_img, tpl, cv2.TM_CCOEFF_NORMED)
-            _, max_v, _, _ = cv2.minMaxLoc(res)
-            return float(max_v)
-
-        conf_1 = _match_digit_tpl(crop_tens, "digit_1")
-        if conf_1 >= 0.80:
-            return False  # Hàng chục là 1 (10..19) -> không > 30
-
-        conf_2 = _match_digit_tpl(crop_tens, "digit_2")
-        if conf_2 >= 0.80:
-            return False  # Hàng chục là 2 (20..29) -> không > 30
-
-        conf_3 = _match_digit_tpl(crop_tens, "digit_3")
-        if conf_3 >= 0.80:
-            # Hàng chục là 3: Kiểm tra chữ số hàng đơn vị (box thứ hai)
-            u_bx, u_by, u_bw, u_bh = digit_boxes[1]
-            uy1 = max(0, u_by - pad)
-            uy2 = min(strip.shape[0], u_by + u_bh + pad)
-            ux1 = max(0, u_bx - pad)
-            ux2 = min(strip.shape[1], u_bx + u_bw + pad)
-            crop_units = strip[uy1:uy2, ux1:ux2]
-            conf_0 = _match_digit_tpl(crop_units, "input_zero")
-            if conf_0 >= 0.78:
+            if conf_0_units >= 0.78:
                 return False  # Là số 30 đúng nghĩa -> không > 30
             return True  # 31..39 -> > 30
 

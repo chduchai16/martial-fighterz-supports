@@ -122,6 +122,11 @@ class BotConfig:
     max_retries_per_step: int = 4
     retry_interval_sec: float = 0.3
 
+    # Cấu hình nhịp cược xen kẽ (Chẵn Lẻ)
+    wait_row_to_bet: float = 0.06       # Độ trễ giữa Chọn dòng -> Click cược (60ms giúp game ăn cảm ứng chọn dòng 100%)
+    wait_combo_gap: float = 0.02        # Khoảng cách GIỮA các combo (20ms phản xạ siêu nhanh)
+    wait_bet_to_row: float = 0.02       # Alias tương thích ngược cho wait_combo_gap
+
     # Thời gian chờ phản hồi tối ưu (giây) - Phản xạ nhanh, không đứng im vô nghĩa
     api_loading_timeout: float = 60.0   # Chờ API xúc xắc + mở quà tối đa 60s (1 phút khi server lag)
     round_claim_timeout: float = 60.0   # Chờ nút Withdraw hoặc popup OK tối đa 60s (1 phút)
@@ -131,7 +136,7 @@ class BotConfig:
     wait_after_even_odd: float = 0.04   # Giảm còn 40ms sau khi bấm Even/Odd
     wait_after_rut_lui: float = 0.05    # Giảm còn 50ms sau khi bấm Rút lui
     wait_after_reset: float = 0.20      # Giảm còn 200ms sau khi bấm Reset
-    wait_after_scroll: float = 0.15     # Đợi swipe và quán tính cuộn dừng hẳn (350ms)
+    wait_after_scroll: float = 0.35     # Đợi swipe và quán tính cuộn dừng hẳn (350ms để dừng trôi màn hình)
 
     # Độ lệch pixel ngẫu nhiên khi tap
     tap_jitter_px: int = 4
@@ -196,8 +201,8 @@ class BotConfig:
 
     # Toạ độ Ô THỨ 1 Dòng 3 của VIP9 sau khi cuộn 1 lần duy nhất
     vip9_scrolled_row3_ratio: List[Tuple[float, float, float, float]] = field(default_factory=lambda: [
-        (0.5833, 0.6354, 0.2130, 0.1302),  # Ô 1 Dòng 3 VIP9 (y=1220)
-        (0.5833, 0.6661, 0.2130, 0.1302),  # Dự phòng (y=1279)
+        (0.5833, 0.6661, 0.2130, 0.1302),  # Ô 1 Dòng 3 VIP9 thực tế sau cuộn (y=1279, cy=1404)
+        (0.5833, 0.6850, 0.2130, 0.1302),  # Dự phòng vị trí cuộn sâu hơn (y=1315, cy=1440)
     ])
 
     # Toạ độ Ô THỨ 1 Dòng 4 của VIP9 sau khi cuộn 1 lần duy nhất
@@ -210,10 +215,10 @@ class BotConfig:
     # Khay item nằm ở Y từ 60% đến 88%
     # Swipe UP: Chạm tại Y=82% vuốt lên Y=62% (kéo lộ dòng 3 và 4)
     # Swipe DOWN: Chạm tại Y=64% vuốt xuống Y=85% (nằm trọn bên trong lòng khay item, kéo chạm trần)
-    swipe_vip9_start_ratio: Tuple[float, float] = (0.40, 0.82)
-    swipe_vip9_end_ratio: Tuple[float, float] = (0.40, 0.62)
-    swipe_down_start_ratio: Tuple[float, float] = (0.45, 0.64)
-    swipe_down_end_ratio: Tuple[float, float] = (0.45, 0.85)
+    swipe_vip9_start_ratio: Tuple[float, float] = (0.50, 0.80)
+    swipe_vip9_end_ratio: Tuple[float, float] = (0.50, 0.62)
+    swipe_down_start_ratio: Tuple[float, float] = (0.50, 0.64)
+    swipe_down_end_ratio: Tuple[float, float] = (0.50, 0.82)
 
     @property
     def vip7_initial_rows(self) -> List[Rect]:
@@ -303,22 +308,22 @@ class BotConfig:
 
     @property
     def rut_lui_roi(self) -> Rect:
-        """Vùng xuất hiện nút Rút lui (ở giữa màn hình dọc theo trục Y từ 50% đến 75%)."""
+        """Vùng xuất hiện nút Rút lui / Withdraw (ở chính giữa cuộn thư: X: 35%..65%, Y: 58.5%..66%)."""
         return Rect(
-            x=int(0.15 * self.target_width),
-            y=int(0.50 * self.target_height),
-            w=int(0.70 * self.target_width),
-            h=int(0.25 * self.target_height)
+            x=int(0.35 * self.target_width),
+            y=int(0.585 * self.target_height),
+            w=int(0.30 * self.target_width),
+            h=int(0.075 * self.target_height)
         )
 
     @property
     def ok_roi(self) -> Rect:
-        """Vùng xuất hiện nút OK chuẩn xác ở đáy cuộn thư popup (Y từ 62% đến 80%, X từ 35% đến 65%)."""
+        """Vùng xuất hiện nút OK chuẩn xác ở đáy cuộn thư popup (Y từ 60% đến 92%, X từ 36% đến 64% - bao gồm cả modal Arale ở Y≈90%)."""
         return Rect(
-            x=int(0.35 * self.target_width),
-            y=int(0.62 * self.target_height),
-            w=int(0.30 * self.target_width),
-            h=int(0.18 * self.target_height)
+            x=int(0.36 * self.target_width),
+            y=int(0.60 * self.target_height),
+            w=int(0.28 * self.target_width),
+            h=int(0.32 * self.target_height)
         )
 
     @property

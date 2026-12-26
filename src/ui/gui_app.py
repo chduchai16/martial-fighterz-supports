@@ -317,6 +317,19 @@ class ModernBotApp(ctk.CTk):
         )
         self.debug_switch.pack(anchor="w", padx=16, pady=4)
 
+        self.btn_resize_mumu = ctk.CTkButton(
+            left_card,
+            text="📐 Chuẩn hoá cửa sổ MuMu (9:16)",
+            command=self._on_resize_mumu,
+            height=34,
+            corner_radius=8,
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            fg_color=("#0284c7", "#0369a1"),
+            hover_color=("#0369a1", "#0284c7"),
+            text_color="#ffffff"
+        )
+        self.btn_resize_mumu.pack(fill="x", padx=16, pady=(10, 4))
+
         # Divider
         ctk.CTkFrame(left_card, height=1, fg_color=("#e2e8f0", "#1e293b")).pack(fill="x", padx=16, pady=16)
 
@@ -438,6 +451,21 @@ class ModernBotApp(ctk.CTk):
             text_color=("#64748b", "#94a3b8")
         )
         self.lbl_log_count.pack(side="left")
+
+    def _on_resize_mumu(self):
+        """Đưa cửa sổ MuMu Player về đúng tỉ lệ chuẩn 9:16 sắc nét nhất vừa màn hình."""
+        try:
+            from src.core.capture import FastCapture
+            cap = getattr(self.bot, "capture", None) if self.bot else None
+            if cap is None:
+                cap = FastCapture()
+            ok, msg = cap.resize_mumu_window(ideal_w=1080, ideal_h=1920)
+            if ok:
+                logging.getLogger("GameBot.UI").info(f"📐 {msg}")
+            else:
+                logging.getLogger("GameBot.UI").warning(f"⚠️ {msg}")
+        except Exception as e:
+            logging.getLogger("GameBot.UI").error(f"❌ Lỗi chuẩn hoá cửa sổ MuMu: {e}")
 
     def _on_theme_toggle(self):
         """Bật tắt chuyển đổi giữa Light Mode và Dark Mode."""
