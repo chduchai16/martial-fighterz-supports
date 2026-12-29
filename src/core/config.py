@@ -141,6 +141,17 @@ class BotConfig:
     # Độ lệch pixel ngẫu nhiên khi tap
     tap_jitter_px: int = 4
 
+    # Cấu hình Auto Click Quay Tướng Nhà Rùa (Master Roshi's House) trên 1080x1920
+    turtle_house_points: List[Tuple[int, int]] = field(default_factory=lambda: [
+        (999, 1330),   # Nút 1: Gold Draw
+        (530, 1252),   # Nút 2: Chọn 10000K
+        (307, 1695),   # Nút 3: OK xác nhận tiêu vàng
+        (455, 1429),   # Nút 4: Continue tổng kết
+        (800, 1201),   # Nút 5: Đóng/chuyển tiếp
+    ])
+    turtle_house_interval_ms: int = 100
+    turtle_house_duration_min: float = 5.0
+
     # Đường dẫn template ảnh mẫu
     templates: Dict[str, Path] = field(default_factory=lambda: {
         "kim_cuong": IMAGES_DIR / "kim_cuong_icon.png",
@@ -201,8 +212,9 @@ class BotConfig:
 
     # Toạ độ Ô THỨ 1 Dòng 3 của VIP9 sau khi cuộn 1 lần duy nhất
     vip9_scrolled_row3_ratio: List[Tuple[float, float, float, float]] = field(default_factory=lambda: [
-        (0.5833, 0.6661, 0.2130, 0.1302),  # Ô 1 Dòng 3 VIP9 thực tế sau cuộn (y=1279, cy=1404)
-        (0.5833, 0.6850, 0.2130, 0.1302),  # Dự phòng vị trí cuộn sâu hơn (y=1315, cy=1440)
+        (0.5833, 0.6020, 0.2130, 0.1302),  # Ô 1 Dòng 3 khi cuộn nhanh/quán tính cao (y=1156, cy=1281)
+        (0.5833, 0.6354, 0.2130, 0.1302),  # Ô 1 Dòng 3 trung bình (y=1220, cy=1345)
+        (0.5833, 0.6661, 0.2130, 0.1302),  # Ô 1 Dòng 3 cuộn ít (y=1279, cy=1404)
     ])
 
     # Toạ độ Ô THỨ 1 Dòng 4 của VIP9 sau khi cuộn 1 lần duy nhất
@@ -215,8 +227,8 @@ class BotConfig:
     # Khay item nằm ở Y từ 60% đến 88%
     # Swipe UP: Chạm tại Y=82% vuốt lên Y=62% (kéo lộ dòng 3 và 4)
     # Swipe DOWN: Chạm tại Y=64% vuốt xuống Y=85% (nằm trọn bên trong lòng khay item, kéo chạm trần)
-    swipe_vip9_start_ratio: Tuple[float, float] = (0.50, 0.80)
-    swipe_vip9_end_ratio: Tuple[float, float] = (0.50, 0.62)
+    swipe_vip9_start_ratio: Tuple[float, float] = (0.50, 0.86)
+    swipe_vip9_end_ratio: Tuple[float, float] = (0.50, 0.57)
     swipe_down_start_ratio: Tuple[float, float] = (0.50, 0.64)
     swipe_down_end_ratio: Tuple[float, float] = (0.50, 0.82)
 

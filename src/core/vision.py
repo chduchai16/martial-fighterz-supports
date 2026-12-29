@@ -186,16 +186,16 @@ class VisionEngine:
 
         y1 = max(0, int((cy_reward - 100) * scale))
         y2 = min(h, int((cy_reward + 70) * scale))
-        x1 = int(120 * scale)
-        x2 = int(192 * scale)
+        x1 = int(100 * scale)
+        x2 = int(212 * scale)
 
         strip = frame[y1:y2, x1:x2]
         if strip.size == 0:
             return strip, []
 
         hsv = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)
-        lower_yellow = np.array([12, 160, 160], dtype=np.uint8)
-        upper_yellow = np.array([30, 255, 255], dtype=np.uint8)
+        lower_yellow = np.array([12, 150, 150], dtype=np.uint8)
+        upper_yellow = np.array([32, 255, 255], dtype=np.uint8)
         mask = cv2.inRange(hsv, lower_yellow, upper_yellow)
 
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -205,9 +205,9 @@ class VisionEngine:
                 bx, by, bw, bh = cv2.boundingRect(c)
                 if (14 * scale <= bh <= 34 * scale) and (4 * scale <= bw <= 30 * scale):
                     patch = strip[max(0, by - 2):min(strip.shape[0], by + bh + 2), max(0, bx - 2):min(strip.shape[1], bx + bw + 2)]
-                    black_cnt = np.count_nonzero((patch[:, :, 0] < 50) & (patch[:, :, 1] < 50) & (patch[:, :, 2] < 50))
-                    # Chữ số game có viền đen đậm (black_cnt >= 35), hoặc khối số mock test có diện tích >= 250px
-                    if black_cnt >= 35 or cv2.contourArea(c) >= 250:
+                    # Nới ngưỡng tối < 70 để chịu được ảnh resize từ cửa sổ MuMu
+                    black_cnt = np.count_nonzero((patch[:, :, 0] < 70) & (patch[:, :, 1] < 70) & (patch[:, :, 2] < 70))
+                    if black_cnt >= 30 or cv2.contourArea(c) >= 250:
                         clean_boxes.append((bx, by, bw, bh))
 
         clean_boxes.sort(key=lambda b: b[0])
@@ -219,18 +219,18 @@ class VisionEngine:
                 last = cl[-1]
                 cy_last = last[1] + last[3] / 2.0
                 dist_x = b[0] - (last[0] + last[2])
-                # Các chữ số cùng hàng phải đồng trục tâm Y (<= 3.5px) và khoảng cách X từ 1px đến 14px (không đè chồng nhau)
-                if abs(cy_b - cy_last) <= int(3.5 * scale) and (int(1 * scale) <= dist_x <= int(14 * scale)):
+                # Cho phép dist_x từ 0px (sát nhau / tách đôi) đến 15px
+                if abs(cy_b - cy_last) <= int(4.0 * scale) and (0 <= dist_x <= int(15 * scale)):
                     cl.append(b)
                     added = True
                     break
             if not added:
                 clusters.append([b])
 
-        # Lọc bỏ các cụm đơn lẻ ở rìa trái (bx < 35) vì số 1 chữ số trong game luôn canh lề phải ở bx >= 35
+        # Lọc bỏ các cụm đơn lẻ ở rìa trái (x tuyệt đối < 155 => bx < 55 vì x1=100)
         valid_clusters = []
         for cl in clusters:
-            if len(cl) >= 2 or cl[0][0] >= int(35 * scale):
+            if len(cl) >= 2 or cl[0][0] >= int(55 * scale):
                 valid_clusters.append(cl)
 
         if not valid_clusters:
@@ -244,15 +244,13 @@ class VisionEngine:
     def is_input_zero(self, frame: np.ndarray, row_roi: Rect) -> bool:
         """
         Kiểm tra ô avatar có số lượng nguyên liệu = 0 hay không:
-        1. Trích xuất digit boxes chân avatar: Nếu có > 1 chữ số (10, 20, 45, 3152...) -> Chắc chắn KHÔNG PHẢI số 0 đơn lẻ!
+        1. Trích xuất digit boxes chân avatar: Nếu có > 1 chữ số (10, 20, 45, 0962...) -> Chắc chắn KHÔNG PHẢI số 0 đơn lẻ!
         2. So khớp template chuẩn 'input_zero' trong dải chân avatar: Y [cy - 100 .. cy + 120], X [120 .. 220].
-           Nếu conf >= 0.78:
-           - Kiểm tra bên trái chữ số 0 (zx - 28px .. zx - 2px): nếu có pixel chữ số vàng >= 120px (10, 20, 30...) -> False.
-           -> Thỏa mãn: Đây là số 0 đơn lẻ -> True!
+           (Không dùng đếm pixel vàng thô bên trái để tránh nền vàng của avatar như Devil Belt đánh lừa).
         3. Fallback phân tích hình học chữ số qua contour (_extract_digit_boxes):
            - Phải có đúng 1 chữ số duy nhất.
-           - Tâm chữ số phải có lỗ rỗng màu đen (black_cnt >= 12).
-           - Nửa dưới chữ số phải có tính đối xứng tròn (symmetry_ratio >= 0.85).
+           - Tâm chữ số phải có lỗ rỗng màu đen (black_cnt >= 10).
+           - Nửa dưới chữ số phải có tính đối xứng tròn (symmetry_ratio >= 0.80).
         """
         if frame is None:
             return False
@@ -260,6 +258,11 @@ class VisionEngine:
         h, w = frame.shape[:2]
         scale = w / 1080.0
         cy_reward = row_roi.y + row_roi.h // 2
+
+        # 1. Trích xuất digit boxes trước: nếu có > 1 chữ số (10, 20, 45, 0962...) -> False ngay!
+        strip_d, digits = self._extract_digit_boxes(frame, row_roi)
+        if len(digits) > 1:
+            return False
 
         y1 = max(0, int(cy_reward - 100 * scale))
         y2 = min(h, int(cy_reward + 120 * scale))
@@ -270,8 +273,7 @@ class VisionEngine:
         if search_strip.size == 0:
             return False
 
-        # 1. ƯU TIÊN SỐ 1: So khớp template chuẩn 'input_zero' trong dải chân avatar
-        # Template matching là chuẩn xác nhất, không bị đánh lừa bởi nhiễu viền contour avatar
+        # 2. So khớp template chuẩn 'input_zero' trong dải chân avatar
         tpl = self._raw_templates.get("input_zero")
         if tpl is not None:
             if abs(scale - 1.0) > 0.05:
@@ -279,34 +281,10 @@ class VisionEngine:
 
             if search_strip.shape[0] >= tpl.shape[0] and search_strip.shape[1] >= tpl.shape[1]:
                 res = cv2.matchTemplate(search_strip, tpl, cv2.TM_CCOEFF_NORMED)
-                _, max_val, _, max_loc = cv2.minMaxLoc(res)
-                if max_val >= 0.78:
-                    zx, zy = max_loc
-                    tw, th = tpl.shape[1], tpl.shape[0]
-                    lower_yellow = np.array([10, 140, 160], dtype=np.uint8)
-                    upper_yellow = np.array([35, 255, 255], dtype=np.uint8)
-
-                    # Kiểm tra chữ số hàng chục bên trái (10, 20, 30...)
-                    left_x1 = max(0, zx - int(28 * scale))
-                    left_x2 = max(0, zx - int(2 * scale))
-                    has_tens_digit = False
-                    if left_x2 > left_x1:
-                        crop_l = search_strip[zy:zy + th, left_x1:left_x2]
-                        if crop_l.size > 0:
-                            mask_l = cv2.inRange(cv2.cvtColor(crop_l, cv2.COLOR_BGR2HSV), lower_yellow, upper_yellow)
-                            if np.count_nonzero(mask_l) >= int(120 * (scale * scale)):
-                                has_tens_digit = True
-
-                    if not has_tens_digit:
-                        return True
-                    else:
-                        # Có chữ số hàng chục rõ ràng bên trái (10, 20, 30...) -> chắc chắn KHÔNG PHẢI 0 đơn lẻ!
-                        return False
-
-        # 2. Nếu template không khớp mạnh, trích xuất digit boxes
-        strip_d, digits = self._extract_digit_boxes(frame, row_roi)
-        if len(digits) > 1:
-            return False
+                _, max_val, _, _ = cv2.minMaxLoc(res)
+                min_tpl_conf = 0.72 if len(digits) == 1 else 0.78
+                if max_val >= min_tpl_conf:
+                    return True
 
         # 3. Fallback nhận diện hình học viền contour
         if len(digits) == 1:
@@ -316,7 +294,7 @@ class VisionEngine:
             center_area = patch[max(0, py - 3):min(patch.shape[0], py + 4), max(0, px - 3):min(patch.shape[1], px + 4)]
             if center_area.size > 0:
                 black_cnt = np.count_nonzero((center_area[:, :, 0] < 65) & (center_area[:, :, 1] < 65) & (center_area[:, :, 2] < 65))
-                if black_cnt >= 12:
+                if black_cnt >= 10:
                     h_p = patch.shape[0]
                     bottom_patch = patch[int(0.40 * h_p):, :]
                     mid_x = bottom_patch.shape[1] // 2

@@ -176,7 +176,7 @@ class ModernBotApp(ctk.CTk):
         # ========================================================
         # CỘT TRÁI: CONTROL PANEL (350px)
         # ========================================================
-        left_card = ctk.CTkFrame(
+        left_card = ctk.CTkScrollableFrame(
             body,
             width=350,
             fg_color=("#ffffff", "#131b2e"),
@@ -185,7 +185,6 @@ class ModernBotApp(ctk.CTk):
             border_color=("#e2e8f0", "#1e293b")
         )
         left_card.pack(side="left", fill="y", padx=(0, 14))
-        left_card.pack_propagate(False)
 
         # Section: Chọn tính năng
         ctk.CTkLabel(
@@ -330,6 +329,86 @@ class ModernBotApp(ctk.CTk):
         )
         self.btn_resize_mumu.pack(fill="x", padx=16, pady=(10, 4))
 
+        # Divider: Cấu hình Auto Click Nhà Rùa
+        ctk.CTkFrame(left_card, height=1, fg_color=("#e2e8f0", "#1e293b")).pack(fill="x", padx=16, pady=12)
+
+        turtle_box = ctk.CTkFrame(
+            left_card,
+            fg_color=("#f8fafc", "#0a0e17"),
+            corner_radius=10,
+            border_width=1,
+            border_color=("#cbd5e1", "#1e293b")
+        )
+        turtle_box.pack(fill="x", padx=16, pady=(0, 8))
+
+        ctk.CTkLabel(
+            turtle_box,
+            text="🐢 AUTO CLICK NHÀ RÙA (SETUP)",
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            text_color=("#0369a1", "#38bdf8")
+        ).pack(anchor="w", padx=12, pady=(10, 6))
+
+        row_time = ctk.CTkFrame(turtle_box, fg_color="transparent")
+        row_time.pack(fill="x", padx=12, pady=2)
+        ctk.CTkLabel(
+            row_time,
+            text="Thời gian (phút):",
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            text_color=("#475569", "#cbd5e1")
+        ).pack(side="left")
+        self.turtle_minutes_entry = ctk.CTkEntry(
+            row_time,
+            width=80,
+            height=30,
+            fg_color=("#ffffff", "#111827"),
+            border_color=("#cbd5e1", "#334155"),
+            text_color=("#0f172a", "#f8fafc"),
+            font=ctk.CTkFont(family="Consolas", size=12)
+        )
+        self.turtle_minutes_entry.insert(0, str(int(config.turtle_house_duration_min)))
+        self.turtle_minutes_entry.pack(side="right")
+
+        row_delay = ctk.CTkFrame(turtle_box, fg_color="transparent")
+        row_delay.pack(fill="x", padx=12, pady=4)
+        ctk.CTkLabel(
+            row_delay,
+            text="Cách mỗi nút (ms):",
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            text_color=("#475569", "#cbd5e1")
+        ).pack(side="left")
+        self.turtle_interval_entry = ctk.CTkEntry(
+            row_delay,
+            width=80,
+            height=30,
+            fg_color=("#ffffff", "#111827"),
+            border_color=("#cbd5e1", "#334155"),
+            text_color=("#0f172a", "#f8fafc"),
+            font=ctk.CTkFont(family="Consolas", size=12)
+        )
+        self.turtle_interval_entry.insert(0, str(config.turtle_house_interval_ms))
+        self.turtle_interval_entry.pack(side="right")
+
+        ctk.CTkLabel(
+            turtle_box,
+            text="Thứ tự 1 → 5 (1080x1920):\n1:(999,1330) 2:(530,1252) 3:(307,1695)\n4:(455,1429) 5:(800,1201)",
+            justify="left",
+            font=ctk.CTkFont(family="Consolas", size=10),
+            text_color=("#64748b", "#94a3b8")
+        ).pack(anchor="w", padx=12, pady=(4, 6))
+
+        self.btn_run_turtle = ctk.CTkButton(
+            turtle_box,
+            text="🐢 Quay Nhà Rùa Ngay",
+            command=self._on_run_turtle_clicked,
+            height=34,
+            corner_radius=8,
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            fg_color="#059669",
+            hover_color="#047857",
+            text_color="#ffffff"
+        )
+        self.btn_run_turtle.pack(fill="x", padx=12, pady=(2, 10))
+
         # Divider
         ctk.CTkFrame(left_card, height=1, fg_color=("#e2e8f0", "#1e293b")).pack(fill="x", padx=16, pady=16)
 
@@ -452,11 +531,19 @@ class ModernBotApp(ctk.CTk):
         )
         self.lbl_log_count.pack(side="left")
 
+    def _on_run_turtle_clicked(self):
+        """Chọn nhanh chế độ Quay Tướng Nhà Rùa và bắt đầu chạy ngay."""
+        if self.is_running:
+            return
+        self.mode_var.set("quay_tuong_nha_rua")
+        self.start_task()
+
     def _on_resize_mumu(self):
         """Đưa cửa sổ MuMu Player về đúng tỉ lệ chuẩn 9:16 sắc nét nhất vừa màn hình."""
         try:
             from src.core.capture import FastCapture
-            cap = getattr(self.bot, "capture", None) if self.bot else None
+            bot_inst = getattr(self, "bot_instance", None)
+            cap = getattr(bot_inst, "capture", None) if bot_inst else None
             if cap is None:
                 cap = FastCapture()
             ok, msg = cap.resize_mumu_window(ideal_w=1080, ideal_h=1920)
@@ -611,14 +698,32 @@ class ModernBotApp(ctk.CTk):
             "chay_ai": "Chạy Ải (Auto Campaign)",
         }
 
-        # Nếu chọn tính năng khác Chẵn Lẻ thì hiện thông báo popup
-        if mode != "chan_le":
+        # Chỉ hỗ trợ Chẵn Lẻ và Quay Tướng Nhà Rùa; các tính năng khác hiện thông báo
+        if mode not in ("chan_le", "quay_tuong_nha_rua"):
             feature_name = feature_labels.get(mode, mode)
             messagebox.showinfo(
                 "Thông Báo Tính Năng",
-                f"Tính năng [{feature_name}] hiện đang trong quá trình phát triển!\n\nVui lòng sử dụng tính năng 'Chạy Chẵn Lẻ' hoặc quay lại ở bản cập nhật tiếp theo."
+                f"Tính năng [{feature_name}] hiện đang trong quá trình phát triển!\n\nVui lòng sử dụng tính năng 'Chạy Chẵn Lẻ' hoặc 'Quay Tướng Nhà Rùa'."
             )
             return
+
+        if mode == "quay_tuong_nha_rua":
+            try:
+                mins = float(self.turtle_minutes_entry.get().strip().replace(",", "."))
+                if mins <= 0:
+                    raise ValueError
+            except ValueError:
+                messagebox.showerror("Tham số không hợp lệ", "Vui lòng nhập số phút lớn hơn 0 (ví dụ: 5 hoặc 1.5).")
+                return
+            try:
+                interval_ms = int(self.turtle_interval_entry.get().strip())
+                if interval_ms < 10:
+                    raise ValueError
+            except ValueError:
+                messagebox.showerror("Tham số không hợp lệ", "Vui lòng nhập độ trễ mỗi nút >= 10 ms (ví dụ: 100).")
+                return
+            config.turtle_house_duration_min = mins
+            config.turtle_house_interval_ms = interval_ms
 
         # Cấu hình
         serial = self.serial_entry.get().strip()
@@ -654,22 +759,33 @@ class ModernBotApp(ctk.CTk):
             fg_color="#d1fae5" if self.theme_switch.get() == 0 else "#065f46"
         )
         self.btn_run.configure(state="disabled", fg_color=("#e2e8f0", "#1e293b"), text_color=("#94a3b8", "#64748b"))
+        self.btn_run_turtle.configure(state="disabled", fg_color=("#e2e8f0", "#1e293b"), text_color=("#94a3b8", "#64748b"))
         self.btn_stop.configure(state="normal", fg_color="#dc2626", text_color="#ffffff")
 
-        self.worker_thread = threading.Thread(target=self._run_worker, daemon=True)
+        self.worker_thread = threading.Thread(target=self._run_worker, args=(mode,), daemon=True)
         self.worker_thread.start()
 
-    def _run_worker(self):
-        logging.info("🚀 Bắt đầu tính năng: [Chạy Chẵn Lẻ (Even / Odd)]")
+    def _run_worker(self, mode: str = "chan_le"):
         self.bot_instance = GameBot(cfg=config)
 
         try:
-            self.bot_instance.start()
-            logging.info("[Chẵn Lẻ] Vòng lặp tự động bắt đầu...")
-            while not self.stop_event.is_set():
-                ok = self.bot_instance.run_one_cycle()
-                if not ok or self.stop_event.is_set():
-                    break
+            if mode == "quay_tuong_nha_rua":
+                logging.info(
+                    f"🐢 Bắt đầu tính năng: [Quay Tướng Nhà Rùa] "
+                    f"({config.turtle_house_duration_min:g} phút, {config.turtle_house_interval_ms}ms/nút)"
+                )
+                self.bot_instance.run_turtle_house(
+                    duration_minutes=config.turtle_house_duration_min,
+                    interval_ms=config.turtle_house_interval_ms,
+                )
+            else:
+                logging.info("🚀 Bắt đầu tính năng: [Chạy Chẵn Lẻ (Even / Odd)]")
+                self.bot_instance.start()
+                logging.info("[Chẵn Lẻ] Vòng lặp tự động bắt đầu...")
+                while not self.stop_event.is_set():
+                    ok = self.bot_instance.run_one_cycle()
+                    if not ok or self.stop_event.is_set():
+                        break
         except Exception as e:
             logging.error(f"Lỗi trong quá trình chạy: {e}", exc_info=True)
         finally:
@@ -686,6 +802,7 @@ class ModernBotApp(ctk.CTk):
                 fg_color="#fee2e2" if self.theme_switch.get() == 0 else "#450a0a"
             )
             self.btn_run.configure(state="normal", fg_color="#059669", text_color="#ffffff")
+            self.btn_run_turtle.configure(state="normal", fg_color="#059669", text_color="#ffffff")
             self.btn_stop.configure(state="disabled", fg_color=("#cbd5e1", "#334155"), text_color=("#64748b", "#94a3b8"))
             logging.info("🛑 TÁC VỤ ĐÃ DỪNG LẠI HOÀN TOÀN")
         self.after(0, _update)

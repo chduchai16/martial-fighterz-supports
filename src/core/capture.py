@@ -236,9 +236,35 @@ class FastCapture:
             pass
         return 1080, 1920
 
+    @staticmethod
+    def _get_window_proc_name(hwnd: int) -> str:
+        """Lấy tên file .exe (chữ thường) của tiến trình sở hữu cửa sổ hwnd."""
+        try:
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if not pid.value:
+                return ""
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+            if not h_proc:
+                return ""
+            try:
+                buf = ctypes.create_unicode_buffer(512)
+                size = wintypes.DWORD(512)
+                if kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(size)):
+                    return Path(buf.value).name.lower()
+            finally:
+                kernel32.CloseHandle(h_proc)
+        except Exception:
+            pass
+        return ""
+
     def _find_mumu_windows(self, allow_iconic: bool = False) -> Tuple[Optional[int], Optional[int]]:
         """
         Tìm (top_hwnd, render_hwnd) của cửa sổ MuMu Player trên Windows.
+        Nhận diện theo tên tiến trình (.exe), tiêu đề cửa sổ, hoặc class name.
         Ưu tiên child window render ('nemuwin' / 'render' / khung dọc 9:16),
         nếu không có thì dùng chính top_hwnd.
         """
@@ -248,13 +274,14 @@ class FastCapture:
             return None, None
 
         EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-        top_candidates: List[Tuple[int, str]] = []
+        top_candidates: List[Tuple[int, int, str]] = []  # (priority, hwnd, title)
 
         def _enum_top(hwnd, _lp):
             if not user32.IsWindowVisible(hwnd):
                 return True
             if not allow_iconic and user32.IsIconic(hwnd):
                 return True
+
             tlen = user32.GetWindowTextLengthW(hwnd)
             tbuf = ctypes.create_unicode_buffer(tlen + 1)
             user32.GetWindowTextW(hwnd, tbuf, tlen + 1)
@@ -262,21 +289,41 @@ class FastCapture:
             user32.GetClassNameW(hwnd, cbuf, 256)
             title = tbuf.value.lower()
             cls = cbuf.value.lower()
-            if ("mumu" in title or "nemu" in cls or "nemuwin" in cls) and "multi" not in title:
+
+            # Kiểm tra nhanh theo title/class trước, sau đó kiểm tra tên file .exe (bắt được cả khi đổi tên tab MuMu)
+            is_title_cls_match = ("mumu" in title or "nemu" in cls or "nemuwin" in cls)
+            proc_name = ""
+            if not is_title_cls_match:
+                # Chỉ gọi OpenProcess cho cửa sổ có kích thước đủ lớn hoặc đang minimize
                 if user32.IsIconic(hwnd):
-                    top_candidates.append((hwnd, title))
+                    proc_name = self._get_window_proc_name(hwnd)
+                else:
+                    r_tmp = wintypes.RECT()
+                    if user32.GetClientRect(hwnd, ctypes.byref(r_tmp)) and r_tmp.right >= 200 and r_tmp.bottom >= 300:
+                        proc_name = self._get_window_proc_name(hwnd)
+            else:
+                proc_name = self._get_window_proc_name(hwnd)
+
+            is_proc_match = ("mumu" in proc_name or "nemu" in proc_name) and "multi" not in proc_name and "manager" not in proc_name
+
+            if (is_title_cls_match or is_proc_match) and "multi" not in title and "manager" not in title:
+                if user32.IsIconic(hwnd):
+                    top_candidates.append((1 if is_proc_match else 0, hwnd, title or proc_name))
                 else:
                     rect = wintypes.RECT()
                     if user32.GetClientRect(hwnd, ctypes.byref(rect)):
                         if rect.right >= 200 and rect.bottom >= 300:
-                            top_candidates.append((hwnd, title))
+                            # Ưu tiên cửa sổ thực tế của player (MuMuNxDevice / MuMuPlayer)
+                            prio = 2 if ("device" in proc_name or "player" in proc_name) else 1
+                            top_candidates.append((prio, hwnd, title or proc_name))
             return True
 
         user32.EnumWindows(EnumWindowsProc(_enum_top), 0)
         if not top_candidates:
             return None, None
 
-        parent_hwnd = top_candidates[0][0]
+        top_candidates.sort(key=lambda x: x[0], reverse=True)
+        parent_hwnd = top_candidates[0][1]
         child_candidates: List[Tuple[int, int, int]] = []
 
         def _enum_child(chwnd, _lp):
