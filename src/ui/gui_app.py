@@ -4,8 +4,11 @@ Hỗ trợ chuyển đổi Theme Sáng / Tối (Light / Dark Mode), mặc địn
 - Cột trái: Bảng điều khiển tính năng, thiết lập tham số, các nút hành động bo góc.
 - Cột phải: Live Console Terminal với phông chữ sắc nét, tô màu log, bộ lọc và tự cuộn.
 """
+from datetime import datetime, timedelta
 import logging
 import queue
+import re
+import subprocess
 import threading
 import time
 import tkinter as tk
@@ -34,6 +37,12 @@ ctk.set_appearance_mode("Light")
 ctk.set_default_color_theme("blue")
 
 
+_EMOJI_RE = re.compile(
+    r"[\U0001F300-\U0001FAFF\u2300-\u23FF\u2600-\u27BF\uFE00-\uFE0F\u200D]+",
+    flags=re.UNICODE,
+)
+
+
 class QueueLogHandler(logging.Handler):
     """Định tuyến log từ logging chuẩn vào queue luồng UI."""
     def __init__(self, log_queue: queue.Queue):
@@ -43,6 +52,8 @@ class QueueLogHandler(logging.Handler):
     def emit(self, record):
         try:
             msg = self.format(record)
+            msg = _EMOJI_RE.sub("", msg)
+            msg = re.sub(r"\s{2,}", " ", msg).strip()
             self.log_queue.put((record.levelname, msg))
         except Exception:
             self.handleError(record)
@@ -125,6 +136,21 @@ class ModernBotApp(ctk.CTk):
         self.theme_switch.deselect()
         self.theme_switch.pack(side="right", padx=(14, 0))
 
+        # Nút Chuẩn hoá cửa sổ MuMu (nằm cạnh nút Dừng lại)
+        self.btn_resize_mumu = ctk.CTkButton(
+            right_header_frame,
+            text="📐 Chuẩn hoá MuMu",
+            command=self._on_resize_mumu,
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            fg_color=("#0284c7", "#0369a1"),
+            hover_color=("#0369a1", "#0284c7"),
+            text_color="#ffffff",
+            width=136,
+            height=34,
+            corner_radius=8
+        )
+        self.btn_resize_mumu.pack(side="right", padx=(10, 0))
+
         # Nút Dừng (Stop)
         self.btn_stop = ctk.CTkButton(
             right_header_frame,
@@ -194,13 +220,10 @@ class ModernBotApp(ctk.CTk):
             text_color=("#0369a1", "#93c5fd")
         ).pack(anchor="w", padx=16, pady=(16, 10))
 
-        self.mode_var = ctk.StringVar(value="chan_le")
+        self.mode_var = ctk.StringVar(value="tuan_hoan")
         features = [
+            ("Tuần Hoàn (Chẵn Lẻ ⇄ Nhà Rùa)", "tuan_hoan"),
             ("Chạy Chẵn Lẻ (Even / Odd)", "chan_le"),
-            ("Quay Tướng Nhà Rùa", "quay_tuong_nha_rua"),
-            ("Chạy Cướp Heo", "cuop_heo"),
-            ("Chạy Võ Công", "vo_cong"),
-            ("Chạy Ải (Auto Campaign)", "chay_ai"),
         ]
 
         for text, val in features:
@@ -220,115 +243,6 @@ class ModernBotApp(ctk.CTk):
             )
             rb.pack(anchor="w", padx=20, pady=7)
 
-        # Divider
-        ctk.CTkFrame(left_card, height=1, fg_color=("#e2e8f0", "#1e293b")).pack(fill="x", padx=16, pady=14)
-
-        # Section: Cấu hình tham số
-        ctk.CTkLabel(
-            left_card,
-            text="THIẾT LẬP THAM SỐ",
-            font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
-            text_color=("#0369a1", "#93c5fd")
-        ).pack(anchor="w", padx=16, pady=(0, 8))
-
-        ctk.CTkLabel(
-            left_card,
-            text="ADB Device Serial:",
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            text_color=("#64748b", "#94a3b8")
-        ).pack(anchor="w", padx=16, pady=(2, 2))
-
-        self.serial_entry = ctk.CTkEntry(
-            left_card,
-            placeholder_text="Tự động quét nếu trống",
-            fg_color=("#f8fafc", "#0a0e17"),
-            border_color=("#cbd5e1", "#334155"),
-            text_color=("#0f172a", "#f8fafc"),
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            height=36
-        )
-        self.serial_entry.pack(fill="x", padx=16, pady=(0, 8))
-        if config.device_serial:
-            self.serial_entry.insert(0, config.device_serial)
-
-        ctk.CTkLabel(
-            left_card,
-            text="Chiến lược xúc xắc:",
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            text_color=("#64748b", "#94a3b8")
-        ).pack(anchor="w", padx=16, pady=(2, 2))
-
-        self.strategy_cb = ctk.CTkComboBox(
-            left_card,
-            values=["even (Ưu tiên Chẵn)", "odd (Ưu tiên Lẻ)", "random (Ngẫu nhiên 50/50)"],
-            fg_color=("#f8fafc", "#0a0e17"),
-            border_color=("#cbd5e1", "#334155"),
-            dropdown_fg_color=("#ffffff", "#1e293b"),
-            text_color=("#0f172a", "#f8fafc"),
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            dropdown_font=ctk.CTkFont(family="Segoe UI", size=12),
-            height=36,
-            state="readonly"
-        )
-        self.strategy_cb.set("even (Ưu tiên Chẵn)")
-        self.strategy_cb.pack(fill="x", padx=16, pady=(0, 8))
-
-        # Switch: Xả Coin 300k khi nguyên liệu > 30
-        self.dump_coin_switch = ctk.CTkSwitch(
-            left_card,
-            text="Xả Coin 300K khi input > 30",
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            text_color=("#334155", "#cbd5e1"),
-            progress_color="#0284c7"
-        )
-        self.dump_coin_switch.select()  # Mặc định bật
-        self.dump_coin_switch.pack(anchor="w", padx=16, pady=(2, 6))
-
-        # Nhãn & Lựa chọn Ngôn ngữ Game
-        ctk.CTkLabel(
-            left_card,
-            text="Ngôn ngữ Game:",
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            text_color=("#64748b", "#94a3b8")
-        ).pack(anchor="w", padx=16, pady=(2, 2))
-
-        self.lang_cb = ctk.CTkComboBox(
-            left_card,
-            values=["auto (Tự động nhận diện)", "vi (Tiếng Việt)", "en (English)"],
-            fg_color=("#f8fafc", "#0a0e17"),
-            border_color=("#cbd5e1", "#334155"),
-            dropdown_fg_color=("#ffffff", "#1e293b"),
-            text_color=("#0f172a", "#f8fafc"),
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            dropdown_font=ctk.CTkFont(family="Segoe UI", size=12),
-            height=34,
-            state="readonly"
-        )
-        self.lang_cb.set("auto (Tự động nhận diện)")
-        self.lang_cb.pack(fill="x", padx=16, pady=(0, 6))
-
-        self.debug_switch = ctk.CTkSwitch(
-            left_card,
-            text="Bật Debug Logs chi tiết",
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            text_color=("#334155", "#cbd5e1"),
-            progress_color="#0284c7"
-        )
-        self.debug_switch.pack(anchor="w", padx=16, pady=4)
-
-        self.btn_resize_mumu = ctk.CTkButton(
-            left_card,
-            text="📐 Chuẩn hoá cửa sổ MuMu (9:16)",
-            command=self._on_resize_mumu,
-            height=34,
-            corner_radius=8,
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            fg_color=("#0284c7", "#0369a1"),
-            hover_color=("#0369a1", "#0284c7"),
-            text_color="#ffffff"
-        )
-        self.btn_resize_mumu.pack(fill="x", padx=16, pady=(10, 4))
-
         # Divider: Cấu hình Auto Click Nhà Rùa
         ctk.CTkFrame(left_card, height=1, fg_color=("#e2e8f0", "#1e293b")).pack(fill="x", padx=16, pady=12)
 
@@ -343,16 +257,36 @@ class ModernBotApp(ctk.CTk):
 
         ctk.CTkLabel(
             turtle_box,
-            text="🐢 AUTO CLICK NHÀ RÙA (SETUP)",
+            text="🐢 NHÀ RÙA & TUẦN HOÀN (SETUP)",
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
             text_color=("#0369a1", "#38bdf8")
         ).pack(anchor="w", padx=12, pady=(10, 6))
+
+        row_cl_time = ctk.CTkFrame(turtle_box, fg_color="transparent")
+        row_cl_time.pack(fill="x", padx=12, pady=2)
+        ctk.CTkLabel(
+            row_cl_time,
+            text="Phút Chẵn Lẻ / lượt:",
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            text_color=("#475569", "#cbd5e1")
+        ).pack(side="left")
+        self.chan_le_minutes_entry = ctk.CTkEntry(
+            row_cl_time,
+            width=80,
+            height=30,
+            fg_color=("#ffffff", "#111827"),
+            border_color=("#cbd5e1", "#334155"),
+            text_color=("#0f172a", "#f8fafc"),
+            font=ctk.CTkFont(family="Consolas", size=12)
+        )
+        self.chan_le_minutes_entry.insert(0, str(int(config.chan_le_duration_min)))
+        self.chan_le_minutes_entry.pack(side="right")
 
         row_time = ctk.CTkFrame(turtle_box, fg_color="transparent")
         row_time.pack(fill="x", padx=12, pady=2)
         ctk.CTkLabel(
             row_time,
-            text="Thời gian (phút):",
+            text="Phút Nhà Rùa / lượt:",
             font=ctk.CTkFont(family="Segoe UI", size=12),
             text_color=("#475569", "#cbd5e1")
         ).pack(side="left")
@@ -368,46 +302,38 @@ class ModernBotApp(ctk.CTk):
         self.turtle_minutes_entry.insert(0, str(int(config.turtle_house_duration_min)))
         self.turtle_minutes_entry.pack(side="right")
 
-        row_delay = ctk.CTkFrame(turtle_box, fg_color="transparent")
-        row_delay.pack(fill="x", padx=12, pady=4)
+        row_first = ctk.CTkFrame(turtle_box, fg_color="transparent")
+        row_first.pack(fill="x", padx=12, pady=4)
         ctk.CTkLabel(
-            row_delay,
-            text="Cách mỗi nút (ms):",
+            row_first,
+            text="Chạy trước:",
             font=ctk.CTkFont(family="Segoe UI", size=12),
             text_color=("#475569", "#cbd5e1")
         ).pack(side="left")
-        self.turtle_interval_entry = ctk.CTkEntry(
-            row_delay,
-            width=80,
+        self.combined_first_cb = ctk.CTkComboBox(
+            row_first,
+            values=["Chẵn Lẻ trước", "Nhà Rùa trước"],
+            width=140,
             height=30,
             fg_color=("#ffffff", "#111827"),
             border_color=("#cbd5e1", "#334155"),
+            button_color="#0284c7",
+            button_hover_color="#0369a1",
             text_color=("#0f172a", "#f8fafc"),
-            font=ctk.CTkFont(family="Consolas", size=12)
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            state="readonly"
         )
-        self.turtle_interval_entry.insert(0, str(config.turtle_house_interval_ms))
-        self.turtle_interval_entry.pack(side="right")
+        self.combined_first_cb.set("Chẵn Lẻ trước")
+        self.combined_first_cb.pack(side="right")
 
         ctk.CTkLabel(
             turtle_box,
-            text="Thứ tự 1 → 5 (1080x1920):\n1:(999,1330) 2:(530,1252) 3:(307,1695)\n4:(455,1429) 5:(800,1201)",
+            text="Lưu ý: Chọn 'Chẵn Lẻ trước' phải mở sẵn trang Chẵn Lẻ; chọn 'Nhà Rùa trước' phải vào sẵn bên trong Nhà Rùa.",
             justify="left",
-            font=ctk.CTkFont(family="Consolas", size=10),
-            text_color=("#64748b", "#94a3b8")
-        ).pack(anchor="w", padx=12, pady=(4, 6))
-
-        self.btn_run_turtle = ctk.CTkButton(
-            turtle_box,
-            text="🐢 Quay Nhà Rùa Ngay",
-            command=self._on_run_turtle_clicked,
-            height=34,
-            corner_radius=8,
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            fg_color="#059669",
-            hover_color="#047857",
-            text_color="#ffffff"
-        )
-        self.btn_run_turtle.pack(fill="x", padx=12, pady=(2, 10))
+            wraplength=290,
+            font=ctk.CTkFont(family="Segoe UI", size=10),
+            text_color=("#b45309", "#fbbf24")
+        ).pack(anchor="w", padx=12, pady=(4, 10))
 
         # Divider
         ctk.CTkFrame(left_card, height=1, fg_color=("#e2e8f0", "#1e293b")).pack(fill="x", padx=16, pady=16)
@@ -509,7 +435,7 @@ class ModernBotApp(ctk.CTk):
 
         self.txt_log = tk.Text(
             self.log_box_frame,
-            font=("Consolas", 11),
+            font=("Consolas", 13),
             wrap="word",
             yscrollcommand=scroll_y.set,
             relief="flat",
@@ -530,13 +456,6 @@ class ModernBotApp(ctk.CTk):
             text_color=("#64748b", "#94a3b8")
         )
         self.lbl_log_count.pack(side="left")
-
-    def _on_run_turtle_clicked(self):
-        """Chọn nhanh chế độ Quay Tướng Nhà Rùa và bắt đầu chạy ngay."""
-        if self.is_running:
-            return
-        self.mode_var.set("quay_tuong_nha_rua")
-        self.start_task()
 
     def _on_resize_mumu(self):
         """Đưa cửa sổ MuMu Player về đúng tỉ lệ chuẩn 9:16 sắc nét nhất vừa màn hình."""
@@ -601,9 +520,9 @@ class ModernBotApp(ctk.CTk):
         self.txt_log.tag_config("DEBUG", foreground=debug_color)
 
         # Tags in đậm đặc biệt: Tìm thấy Kim Cương (font to 12 bold, màu tím/xanh nổi bật), Kết thúc vòng lặp, Dừng bot
-        self.txt_log.tag_config("DIAMOND_BOLD", font=("Consolas", 12, "bold"), foreground="#7c3aed" if self.theme_switch.get() == 0 else "#a78bfa")
-        self.txt_log.tag_config("CYCLE_BOLD", font=("Consolas", 11, "bold"), foreground=cycle_color)
-        self.txt_log.tag_config("STOP_BOLD", font=("Consolas", 12, "bold"), foreground="#dc2626")
+        self.txt_log.tag_config("DIAMOND_BOLD", font=("Consolas", 14, "bold"), foreground="#7c3aed" if self.theme_switch.get() == 0 else "#a78bfa")
+        self.txt_log.tag_config("CYCLE_BOLD", font=("Consolas", 14, "bold"), foreground=cycle_color)
+        self.txt_log.tag_config("STOP_BOLD", font=("Consolas", 14, "bold"), foreground="#dc2626")
         self.txt_log.tag_raise("DIAMOND_BOLD")
         self.txt_log.tag_raise("CYCLE_BOLD")
         self.txt_log.tag_raise("STOP_BOLD")
@@ -623,11 +542,10 @@ class ModernBotApp(ctk.CTk):
         """Xác định các tag hiển thị: in đậm cho Kim Cương và Hoàn thành vòng."""
         tags = [level]
         msg_upper = msg.upper()
-        # In đậm khi tìm thấy Kim Cương (có biểu tượng 💎 hoặc cụm PHÁT HIỆN KIM CƯƠNG)
-        if "💎" in msg and ("KIM CƯƠNG" in msg_upper or "PHÁT HIỆN" in msg_upper):
+        if "PHÁT HIỆN KIM CƯƠNG" in msg_upper or ("KIM CƯƠNG" in msg_upper and "PHÁT HIỆN" in msg_upper):
             tags.append("DIAMOND_BOLD")
-        # In đậm khi hoàn thành/kết thúc vòng lặp
-        elif "🏁" in msg or ("HOÀN THÀNH VÒNG" in msg_upper and "TRONG" in msg_upper) or "KẾT THÚC VÒNG" in msg_upper:
+        # In đậm khi bắt đầu hoặc hoàn thành/kết thúc vòng lặp
+        elif "BẮT ĐẦU VÒNG #" in msg_upper or ("HOÀN THÀNH VÒNG" in msg_upper and "TRONG" in msg_upper) or "KẾT THÚC VÒNG" in msg_upper:
             tags.append("CYCLE_BOLD")
         # In to và màu đỏ nổi bật khi người dùng bấm dừng
         elif "🛑" in msg or "ĐÃ DỪNG LẠI" in msg_upper:
@@ -685,70 +603,74 @@ class ModernBotApp(ctk.CTk):
         self.txt_log.delete("1.0", tk.END)
         self.lbl_log_count.configure(text="Tổng: 0 dòng log  •  Bộ đệm hoạt động")
 
-    def start_task(self):
+    def start_task(self, override_mode: Optional[str] = None):
         if self.is_running:
             return
 
-        mode = self.mode_var.get()
+        mode = override_mode or self.mode_var.get()
         feature_labels = {
             "chan_le": "Chạy Chẵn Lẻ (Even / Odd)",
+            "tuan_hoan": "Tuần Hoàn (Chẵn Lẻ ⇄ Nhà Rùa)",
             "quay_tuong_nha_rua": "Quay Tướng Nhà Rùa",
             "cuop_heo": "Chạy Cướp Heo",
             "vo_cong": "Chạy Võ Công",
             "chay_ai": "Chạy Ải (Auto Campaign)",
         }
 
-        # Chỉ hỗ trợ Chẵn Lẻ và Quay Tướng Nhà Rùa; các tính năng khác hiện thông báo
-        if mode not in ("chan_le", "quay_tuong_nha_rua"):
+        # Chỉ hỗ trợ Chẵn Lẻ, Quay Tướng Nhà Rùa, Tuần Hoàn và Test
+        if mode not in ("chan_le", "quay_tuong_nha_rua", "tuan_hoan", "test_chan_le_nha_rua"):
             feature_name = feature_labels.get(mode, mode)
             messagebox.showinfo(
                 "Thông Báo Tính Năng",
-                f"Tính năng [{feature_name}] hiện đang trong quá trình phát triển!\n\nVui lòng sử dụng tính năng 'Chạy Chẵn Lẻ' hoặc 'Quay Tướng Nhà Rùa'."
+                f"Tính năng [{feature_name}] hiện đang trong quá trình phát triển!\n\nVui lòng sử dụng 'Chạy Chẵn Lẻ', 'Quay Tướng Nhà Rùa' hoặc 'Tuần Hoàn'."
             )
             return
 
-        if mode == "quay_tuong_nha_rua":
-            try:
-                mins = float(self.turtle_minutes_entry.get().strip().replace(",", "."))
-                if mins <= 0:
-                    raise ValueError
-            except ValueError:
-                messagebox.showerror("Tham số không hợp lệ", "Vui lòng nhập số phút lớn hơn 0 (ví dụ: 5 hoặc 1.5).")
-                return
+        if mode == "test_chan_le_nha_rua":
             try:
                 interval_ms = int(self.turtle_interval_entry.get().strip())
                 if interval_ms < 10:
                     raise ValueError
             except ValueError:
-                messagebox.showerror("Tham số không hợp lệ", "Vui lòng nhập độ trễ mỗi nút >= 10 ms (ví dụ: 100).")
-                return
-            config.turtle_house_duration_min = mins
+                interval_ms = 100
             config.turtle_house_interval_ms = interval_ms
 
-        # Cấu hình
-        serial = self.serial_entry.get().strip()
-        config.device_serial = serial if serial else None
+        if mode in ("quay_tuong_nha_rua", "tuan_hoan"):
+            if mode == "tuan_hoan":
+                try:
+                    cl_mins = float(self.chan_le_minutes_entry.get().strip().replace(",", "."))
+                    if cl_mins <= 0:
+                        raise ValueError
+                except ValueError:
+                    messagebox.showerror("Tham số không hợp lệ", "Vui lòng nhập số phút Chẵn Lẻ lớn hơn 0 (ví dụ: 5).")
+                    return
+                config.chan_le_duration_min = cl_mins
 
-        strategy_raw = self.strategy_cb.get()
-        if "even" in strategy_raw:
-            config.even_odd_strategy = "even"
-        elif "odd" in strategy_raw:
-            config.even_odd_strategy = "odd"
-        else:
-            config.even_odd_strategy = "random"
+            try:
+                mins = float(self.turtle_minutes_entry.get().strip().replace(",", "."))
+                if mins <= 0:
+                    raise ValueError
+            except ValueError:
+                messagebox.showerror("Tham số không hợp lệ", "Vui lòng nhập số phút Nhà Rùa lớn hơn 0 (ví dụ: 5 hoặc 1.5).")
+                return
+            config.turtle_house_duration_min = mins
 
-        # Xả Coin 300k và Ngôn ngữ
-        config.dump_coin_300k = (self.dump_coin_switch.get() == 1)
-        lang_raw = self.lang_cb.get()
-        if "vi" in lang_raw:
-            config.game_language = "vi"
-        elif "en" in lang_raw:
-            config.game_language = "en"
-        else:
-            config.game_language = "auto"
+            if mode == "tuan_hoan":
+                first_choice = self.combined_first_cb.get()
+                config.combined_start_first = "nha_rua" if "Nhà Rùa" in first_choice else "chan_le"
+            elif mode == "quay_tuong_nha_rua":
+                if not messagebox.askokcancel(
+                    "Xác nhận màn hình Nhà Rùa",
+                    "Hãy đảm bảo giả lập đang ở sẵn BÊN TRONG NHÀ RÙA (đã bấm Enter vào phòng) trước khi bấm OK!"
+                ):
+                    return
 
-        log_level = logging.DEBUG if self.debug_switch.get() else logging.INFO
-        logging.getLogger().setLevel(log_level)
+        # Cấu hình mặc định: tự động dò ADB, luôn đánh EVEN, xả Coin 300K > 30, tiếng Anh & log INFO
+        config.device_serial = None
+        config.even_odd_strategy = "even"
+        config.dump_coin_300k = True
+        config.game_language = "en"
+        logging.getLogger().setLevel(logging.INFO)
 
         self.stop_event.clear()
         self.is_running = True
@@ -759,17 +681,22 @@ class ModernBotApp(ctk.CTk):
             fg_color="#d1fae5" if self.theme_switch.get() == 0 else "#065f46"
         )
         self.btn_run.configure(state="disabled", fg_color=("#e2e8f0", "#1e293b"), text_color=("#94a3b8", "#64748b"))
-        self.btn_run_turtle.configure(state="disabled", fg_color=("#e2e8f0", "#1e293b"), text_color=("#94a3b8", "#64748b"))
         self.btn_stop.configure(state="normal", fg_color="#dc2626", text_color="#ffffff")
 
         self.worker_thread = threading.Thread(target=self._run_worker, args=(mode,), daemon=True)
         self.worker_thread.start()
+        self._start_6am_watchdog()
 
     def _run_worker(self, mode: str = "chan_le"):
         self.bot_instance = GameBot(cfg=config)
 
         try:
-            if mode == "quay_tuong_nha_rua":
+            if mode == "test_chan_le_nha_rua":
+                self.bot_instance.run_test_chan_le_to_turtle(
+                    turtle_minutes=1.0,
+                    interval_ms=config.turtle_house_interval_ms,
+                )
+            elif mode == "quay_tuong_nha_rua":
                 logging.info(
                     f"🐢 Bắt đầu tính năng: [Quay Tướng Nhà Rùa] "
                     f"({config.turtle_house_duration_min:g} phút, {config.turtle_house_interval_ms}ms/nút)"
@@ -777,6 +704,13 @@ class ModernBotApp(ctk.CTk):
                 self.bot_instance.run_turtle_house(
                     duration_minutes=config.turtle_house_duration_min,
                     interval_ms=config.turtle_house_interval_ms,
+                )
+            elif mode == "tuan_hoan":
+                self.bot_instance.run_combined_cycle(
+                    chan_le_minutes=config.chan_le_duration_min,
+                    turtle_minutes=config.turtle_house_duration_min,
+                    turtle_interval_ms=config.turtle_house_interval_ms,
+                    start_first=config.combined_start_first,
                 )
             else:
                 logging.info("🚀 Bắt đầu tính năng: [Chạy Chẵn Lẻ (Even / Odd)]")
@@ -802,10 +736,51 @@ class ModernBotApp(ctk.CTk):
                 fg_color="#fee2e2" if self.theme_switch.get() == 0 else "#450a0a"
             )
             self.btn_run.configure(state="normal", fg_color="#059669", text_color="#ffffff")
-            self.btn_run_turtle.configure(state="normal", fg_color="#059669", text_color="#ffffff")
             self.btn_stop.configure(state="disabled", fg_color=("#cbd5e1", "#334155"), text_color=("#64748b", "#94a3b8"))
             logging.info("🛑 TÁC VỤ ĐÃ DỪNG LẠI HOÀN TOÀN")
         self.after(0, _update)
+
+    def _kill_mumu_processes(self):
+        """Tắt toàn bộ các tiến trình MuMu Player đang chạy trên Windows."""
+        proc_names = [
+            "MuMuNxMain.exe",
+            "MuMuNxDevice.exe",
+            "MuMuVMMHeadless.exe",
+            "MuMuVMMSVC.exe",
+            "MuMuPlayer.exe",
+            "NemuPlayer.exe",
+        ]
+        cmd = ["taskkill", "/F", "/T"]
+        for name in proc_names:
+            cmd.extend(["/IM", name])
+        try:
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.run(cmd, capture_output=True, timeout=10, creationflags=creationflags)
+            logging.info("🛑 Đã tắt toàn bộ tiến trình MuMu Player!")
+        except Exception as e:
+            logging.warning(f"⚠️ Không thể tắt MuMu tự động: {e}")
+
+    def _start_6am_watchdog(self):
+        """Theo dõi đồng hồ hệ thống: đúng 06:00 sáng tự động dừng bot và tắt MuMu Player."""
+        now = datetime.now()
+        target_6am = now.replace(hour=6, minute=0, second=0, microsecond=0)
+        if now >= target_6am:
+            target_6am += timedelta(days=1)
+
+        logging.info(f"⏰ Hẹn giờ tự động dừng bot & tắt MuMu lúc: {target_6am:%H:%M:%S %d/%m/%Y}")
+
+        def _watch():
+            while self.is_running and not self.stop_event.is_set():
+                if datetime.now() >= target_6am:
+                    logging.info("⏰ Đã đến 06:00 sáng -> Tự động dừng bot và tắt MuMu Player!")
+                    self.stop_task()
+                    time.sleep(0.8)
+                    self._kill_mumu_processes()
+                    break
+                if self.stop_event.wait(timeout=1.0):
+                    break
+
+        threading.Thread(target=_watch, daemon=True).start()
 
     def stop_task(self):
         if not self.is_running:

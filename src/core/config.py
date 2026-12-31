@@ -112,7 +112,7 @@ class BotConfig:
     # Tuỳ chọn xả Coin 300k và Ngôn ngữ game
     dump_coin_300k: bool = True  # Tự động xả Coin 300k khi input item > 30
     coin_threshold: float = 0.82  # Ngưỡng nhận diện reward 300,000 Coin (>= 0.82 để tuyệt đối không nhận nhầm sang dòng Kim Cương)
-    game_language: str = "auto"  # "auto", "vi", "en"
+    game_language: str = "en"  # Mặc định tiếng Anh ("en")
 
     # Số lần nhận quà tối đa cho mỗi dòng item
     vip7_rounds_per_row: int = 2  # VIP7 tối đa 2 lần
@@ -148,9 +148,30 @@ class BotConfig:
         (307, 1695),   # Nút 3: OK xác nhận tiêu vàng
         (455, 1429),   # Nút 4: Continue tổng kết
         (800, 1201),   # Nút 5: Đóng/chuyển tiếp
+        (504, 1689),   # Nút 6: OK trên modal dưới (Nothing to sell found)
     ])
     turtle_house_interval_ms: int = 100
-    turtle_house_duration_min: float = 5.0
+    turtle_house_duration_min: float = 15.0
+
+    # Toạ độ Phân giải (Decompose) tự động đầu mỗi phiên Nhà Rùa (chuẩn 1080x1920)
+    turtle_sell_trash_pos: Tuple[int, int] = (425, 135)        # Thùng rác SellTrash góc trên
+    turtle_action_dropdown_pos: Tuple[int, int] = (500, 558)   # Dropdown Select an action (Sell/Decompose)
+    turtle_decompose_option_pos: Tuple[int, int] = (350, 685)  # Lựa chọn Decompose
+    turtle_filter_4star_pos: Tuple[int, int] = (483, 1192)     # Checkbox 4-Star (bỏ tick)
+    turtle_bulk_ok_pos: Tuple[int, int] = (538, 1415)          # Nút OK của Bulk Bag
+    turtle_warning_ok_pos: Tuple[int, int] = (335, 1689)       # Nút OK của Warning (5★)
+    turtle_result_ok_pos: Tuple[int, int] = (504, 1689)        # Nút OK đóng thông báo kết quả / Nothing to decompose
+    turtle_gold_draw_close_pos: Tuple[int, int] = (974, 557)   # Nút X đóng modal quay vàng (Gold Draw)
+    turtle_bulk_close_pos: Tuple[int, int] = (936, 357)        # Nút X đóng modal thùng rác (Bulk Bag)
+    chan_le_duration_min: float = 15.0
+    combined_start_first: str = "chan_le"  # "chan_le" hoặc "nha_rua"
+
+    # Toạ độ điều hướng chuyển qua lại giữa Chẵn Lẻ <-> Nhà Rùa (chuẩn 1080x1920)
+    home_nav_pos: Tuple[int, int] = (115, 1835)       # Nút Home góc dưới trái
+    event_nav_pos: Tuple[int, int] = (695, 1835)      # Nút Event thanh dưới
+    kame_house_pos: Tuple[int, int] = (460, 1280)     # Nhà Rùa (Kame House) khi kéo Home về sát trái
+    kame_enter_pos: Tuple[int, int] = (420, 825)      # Nút Enter phía trên Nhà Rùa
+    event_odd_even_pos: Tuple[int, int] = (945, 145)  # Tab Guess Odd or Even trên thanh Event
 
     # Đường dẫn template ảnh mẫu
     templates: Dict[str, Path] = field(default_factory=lambda: {

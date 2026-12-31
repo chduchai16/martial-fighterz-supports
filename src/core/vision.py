@@ -88,7 +88,8 @@ class VisionEngine:
         template_key_or_path: Union[str, Path],
         threshold: float = 0.75,
         roi: Optional[Rect] = None,
-        method: int = cv2.TM_CCOEFF_NORMED
+        method: int = cv2.TM_CCOEFF_NORMED,
+        multi_scale: bool = True,
     ) -> MatchResult:
         """
         Tìm kiếm template trong frame hoặc trong vùng ROI.
@@ -103,8 +104,8 @@ class VisionEngine:
         f_h, f_w = frame.shape[:2]
         scale = f_w / REF_WIDTH
 
-        # Thử nghiệm các mức scale lân cận để đạt độ khớp cao nhất
-        scales_to_try = [scale, scale * 0.95, scale * 1.05]
+        # Thử nghiệm 1 scale chuẩn (khi multi_scale=False) hoặc 3 mức scale lân cận
+        scales_to_try = [scale, scale * 0.95, scale * 1.05] if multi_scale else [scale]
         best_res = MatchResult(found=False, confidence=-1.0)
 
         offset_x, offset_y = 0, 0
@@ -148,6 +149,36 @@ class VisionEngine:
 
         return best_res
 
+    def _has_diamond_blue_center(self, frame: np.ndarray, match: MatchResult) -> bool:
+        """
+        Xác nhận tâm vùng khớp thực sự chứa sắc xanh lam (cyan/blue) của Kim Cương,
+        loại trừ triệt để các ô phần thưởng màu vàng/cam (Coin, Ngọc vàng...) có chung khung nền tia nắng.
+        """
+        if frame is None or match.w <= 0 or match.h <= 0:
+            return False
+
+        f_h, f_w = frame.shape[:2]
+        y1 = max(0, int(match.y + 0.24 * match.h))
+        y2 = min(f_h, int(match.y + 0.72 * match.h))
+        x1 = max(0, int(match.x + 0.22 * match.w))
+        x2 = min(f_w, int(match.x + 0.74 * match.w))
+        crop = frame[y1:y2, x1:x2]
+        if crop.size == 0:
+            return False
+
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        b = crop[:, :, 0].astype(np.int16)
+        r = crop[:, :, 2].astype(np.int16)
+        blue_mask = (
+            (hsv[:, :, 0] >= 85)
+            & (hsv[:, :, 0] <= 130)
+            & (hsv[:, :, 1] >= 50)
+            & (hsv[:, :, 2] >= 100)
+            & ((b - r) > 15)
+        )
+        blue_ratio = float(np.count_nonzero(blue_mask)) / float(crop.shape[0] * crop.shape[1])
+        return blue_ratio >= 0.12
+
     def check_row_for_diamond(
         self,
         frame: np.ndarray,
@@ -155,21 +186,53 @@ class VisionEngine:
         min_threshold: float = 0.72
     ) -> MatchResult:
         """
-        Kiểm tra một dòng cụ thể xem có chứa Kim Cương hay không.
-        So khớp song song 'kim_cuong', 'kim_cuong_inner', 'kim_cuong_clean_en' để chống trượt khi icon có hiệu ứng lấp lánh/chớp sáng.
+        Kiểm tra một dòng cụ thể xem có chứa Kim Cương hay không:
+        1. Lọc màu xanh lam siêu nhanh (<0.5ms): không đủ pixel xanh lam thì loại luôn khỏi chạy matchTemplate.
+        2. So khớp 1 scale chuẩn trước; chỉ fallback đa scale nếu điểm ở vùng sát ngưỡng.
+        3. Xác thực tâm icon thực sự có sắc xanh lam để không nhận nhầm vật phẩm vàng.
         """
-        best_match = MatchResult(found=False, confidence=0.0)
-        for key in ["kim_cuong", "kim_cuong_inner", "kim_cuong_clean_en"]:
-            match = self.find_template(
-                frame=frame,
-                template_key_or_path=key,
-                threshold=min_threshold,
-                roi=row_roi
-            )
-            if match.confidence > best_match.confidence:
-                best_match = match
+        if frame is None:
+            return MatchResult(found=False, confidence=0.0)
 
-        best_match.found = bool(best_match.confidence >= min_threshold)
+        f_h, f_w = frame.shape[:2]
+        y1 = max(0, min(row_roi.y, f_h))
+        y2 = max(0, min(row_roi.y + row_roi.h, f_h))
+        x1 = max(0, min(row_roi.x, f_w))
+        x2 = max(0, min(row_roi.x + row_roi.w, f_w))
+        roi_crop = frame[y1:y2, x1:x2]
+        if roi_crop.size == 0:
+            return MatchResult(found=False, confidence=0.0)
+
+        # Pre-filter màu xanh lam (<0.5ms): kim cương thật có hàng trăm pixel B > R + 15 & B > 120
+        b = roi_crop[:, :, 0].astype(np.int16)
+        r = roi_crop[:, :, 2].astype(np.int16)
+        scale_1080 = f_w / 1080.0
+        min_blue_px = max(12, int(30 * scale_1080 * scale_1080))
+        if int(np.count_nonzero((b > 120) & ((b - r) > 15))) < min_blue_px:
+            return MatchResult(found=False, confidence=0.0)
+
+        best_match = self.find_template(
+            frame=frame,
+            template_key_or_path="kim_cuong",
+            threshold=min_threshold,
+            roi=row_roi,
+            multi_scale=False,
+        )
+        if best_match.confidence < min_threshold and best_match.confidence >= 0.55:
+            best_match = self.find_template(
+                frame=frame,
+                template_key_or_path="kim_cuong",
+                threshold=min_threshold,
+                roi=row_roi,
+                multi_scale=True,
+            )
+
+        if best_match.confidence >= min_threshold and self._has_diamond_blue_center(frame, best_match):
+            best_match.found = True
+        else:
+            best_match.found = False
+            if best_match.confidence >= min_threshold:
+                best_match.confidence = min(best_match.confidence, 0.35)
         return best_match
 
     def _extract_digit_boxes(self, frame: np.ndarray, row_roi: Rect) -> Tuple[np.ndarray, List[Tuple[int, int, int, int]]]:
@@ -207,7 +270,8 @@ class VisionEngine:
                     patch = strip[max(0, by - 2):min(strip.shape[0], by + bh + 2), max(0, bx - 2):min(strip.shape[1], bx + bw + 2)]
                     # Nới ngưỡng tối < 70 để chịu được ảnh resize từ cửa sổ MuMu
                     black_cnt = np.count_nonzero((patch[:, :, 0] < 70) & (patch[:, :, 1] < 70) & (patch[:, :, 2] < 70))
-                    if black_cnt >= 30 or cv2.contourArea(c) >= 250:
+                    is_thin_one = (bw <= int(13 * scale)) and (black_cnt >= int(30 * (scale * scale))) and (bx < int(80 * scale))
+                    if black_cnt >= int(85 * (scale * scale)) or is_thin_one or (cv2.contourArea(c) >= 250 and bx < int(80 * scale)):
                         clean_boxes.append((bx, by, bw, bh))
 
         clean_boxes.sort(key=lambda b: b[0])
@@ -273,7 +337,7 @@ class VisionEngine:
         if search_strip.size == 0:
             return False
 
-        # 2. So khớp template chuẩn 'input_zero' trong dải chân avatar
+        # 2. So khớp template chuẩn 'input_zero' trong dải chân avatar (cả BGR lẫn mask vàng để không lệ thuộc màu nền avatar)
         tpl = self._raw_templates.get("input_zero")
         if tpl is not None:
             if abs(scale - 1.0) > 0.05:
@@ -286,6 +350,25 @@ class VisionEngine:
                 if max_val >= min_tpl_conf:
                     return True
 
+            if len(digits) == 1 and strip_d.shape[0] >= tpl.shape[0] and strip_d.shape[1] >= tpl.shape[1]:
+                hsv_t = cv2.cvtColor(tpl, cv2.COLOR_BGR2HSV)
+                mask_t = cv2.inRange(hsv_t, np.array([12, 150, 150], dtype=np.uint8), np.array([32, 255, 255], dtype=np.uint8)).astype(np.float32)
+                hsv_s = cv2.cvtColor(strip_d, cv2.COLOR_BGR2HSV)
+                mask_s = cv2.inRange(hsv_s, np.array([12, 150, 150], dtype=np.uint8), np.array([32, 255, 255], dtype=np.uint8)).astype(np.float32)
+                if np.any(mask_t > 0) and np.any(mask_s > 0):
+                    res_m = cv2.matchTemplate(mask_s, mask_t, cv2.TM_CCOEFF_NORMED)
+                    _, max_m, _, max_l = cv2.minMaxLoc(res_m)
+                    if max_m >= 0.82:
+                        # Xác nhận tâm của số 0 khớp được phải rỗng tối (không có nét vàng cắt ngang như số 6, 8, 9, 3)
+                        mx, my = max_l
+                        tw, th = tpl.shape[1], tpl.shape[0]
+                        c_patch = strip_d[my + th // 2 - 3:my + th // 2 + 4, mx + tw // 2 - 3:mx + tw // 2 + 4]
+                        c_mask = mask_s[my + th // 2 - 3:my + th // 2 + 4, mx + tw // 2 - 3:mx + tw // 2 + 4]
+                        if c_patch.size > 0 and np.count_nonzero(c_mask > 0) <= 2:
+                            b_cnt = np.count_nonzero((c_patch[:, :, 0] < 75) & (c_patch[:, :, 1] < 75) & (c_patch[:, :, 2] < 75))
+                            if b_cnt >= 12:
+                                return True
+
         # 3. Fallback nhận diện hình học viền contour
         if len(digits) == 1:
             bx, by, bw, bh = digits[0]
@@ -294,7 +377,9 @@ class VisionEngine:
             center_area = patch[max(0, py - 3):min(patch.shape[0], py + 4), max(0, px - 3):min(patch.shape[1], px + 4)]
             if center_area.size > 0:
                 black_cnt = np.count_nonzero((center_area[:, :, 0] < 65) & (center_area[:, :, 1] < 65) & (center_area[:, :, 2] < 65))
-                if black_cnt >= 10:
+                hsv_c = cv2.cvtColor(center_area, cv2.COLOR_BGR2HSV)
+                yellow_center = np.count_nonzero((hsv_c[:, :, 0] >= 12) & (hsv_c[:, :, 0] <= 32) & (hsv_c[:, :, 1] >= 150) & (hsv_c[:, :, 2] >= 150))
+                if black_cnt >= 12 and yellow_center <= 2:
                     h_p = patch.shape[0]
                     bottom_patch = patch[int(0.40 * h_p):, :]
                     mid_x = bottom_patch.shape[1] // 2
@@ -302,8 +387,8 @@ class VisionEngine:
                     mask_b = cv2.inRange(hsv_b, np.array([12, 160, 160], dtype=np.uint8), np.array([30, 255, 255], dtype=np.uint8))
                     cnt_l = np.count_nonzero(mask_b[:, :mid_x])
                     cnt_r = np.count_nonzero(mask_b[:, mid_x:])
-                    symmetry_ratio = cnt_l / max(1, cnt_r)
-                    if symmetry_ratio >= 0.85:
+                    symmetry_ratio = min(cnt_l, cnt_r) / max(1, max(cnt_l, cnt_r))
+                    if symmetry_ratio >= 0.80:
                         return True
 
         return False
@@ -337,7 +422,11 @@ class VisionEngine:
         if num_digits <= 1:
             return False
         if num_digits >= 3:
-            return True
+            # Nếu là 3 mảnh do 1 chữ số bị tách đôi nét (tổng bề rộng cụm < 42px) -> kiểm tra như số 2 chữ số thay vì kết luận >= 100
+            scale_chk = frame.shape[1] / 1080.0
+            span_w = (digit_boxes[-1][0] + digit_boxes[-1][2]) - digit_boxes[0][0]
+            if num_digits > 3 or span_w >= int(42 * scale_chk):
+                return True
 
         # Đang có đúng 2 chữ số (10..99)
         # Bóc tách chữ số hàng chục (box đầu tiên) kèm viền đệm 4px
@@ -393,7 +482,7 @@ class VisionEngine:
             return False
 
         conf_1 = _match_digit_tpl(crop_tens, "digit_1")
-        if conf_1 >= 0.78:
+        if conf_1 >= 0.72 or (t_bw <= int(12 * scale) and conf_1 >= 0.60):
             return False  # Hàng chục là 1 (10..19) -> không > 30
 
         conf_2 = _match_digit_tpl(crop_tens, "digit_2")
@@ -477,7 +566,7 @@ class VisionEngine:
                 best_score = v_d
                 best_digit = digit
 
-        if best_score >= 0.78:
+        if best_score >= 0.72:
             return best_digit
         return -1
 
@@ -508,23 +597,22 @@ class VisionEngine:
         if diamond_match.found:
             return diamond_match, "DIAMOND"
 
-        # 2. Nếu bật xả kho Coin 300k
-        if enable_coin_300k:
+        # 2. Nếu bật xả kho Coin 300k: kiểm tra nguyên liệu > 30 (~1ms) TRƯỚC, nếu <= 30 thì bỏ qua matchTemplate
+        if enable_coin_300k and self.is_input_greater_than_30(frame, row_roi):
             best_coin = MatchResult(found=False, confidence=0.0)
-            coin_keys = ["coin_300k", "coin_300000_text"]
-            for c_key in coin_keys:
+            for c_key in ["coin_300k", "coin_300000_text"]:
                 match_c = self.find_template(
                     frame=frame,
                     template_key_or_path=c_key,
-                    threshold=0.0,
-                    roi=row_roi
+                    threshold=coin_threshold,
+                    roi=row_roi,
+                    multi_scale=False,
                 )
                 if match_c.confidence > best_coin.confidence:
                     best_coin = match_c
-
-            if best_coin.confidence >= coin_threshold:
-                best_coin.found = True
-                return best_coin, "COIN_300K"
+                if best_coin.confidence >= coin_threshold:
+                    best_coin.found = True
+                    return best_coin, "COIN_300K"
 
         return diamond_match, "NONE"
 

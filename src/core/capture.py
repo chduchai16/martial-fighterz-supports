@@ -99,7 +99,11 @@ def find_adb_executable() -> str:
 
 
 class FastCapture:
-    def __init__(self, device_serial: Optional[str] = None, max_fps: int = 30, bitrate: int = 8000000):
+    def __init__(self, device_serial: Optional[str] = None, max_fps: int = 60, bitrate: int = 8000000):
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
         self.device_serial = device_serial
         self.max_fps = max_fps
         self.bitrate = bitrate
@@ -111,6 +115,8 @@ class FastCapture:
         self._latest_frame_time: float = 0.0
         self._capture_thread: Optional[threading.Thread] = None
         self._frame_lock = threading.Lock()
+        self._gdi_lock = threading.Lock()
+        self._gdi_cache: Optional[dict] = None
         self._mumu_hwnd: Optional[int] = None
         self._capture_mode: str = ""
         self._android_size: Optional[Tuple[int, int]] = None
@@ -154,6 +160,7 @@ class FastCapture:
                 bufsize=0,  # Không đệm, gửi dữ liệu đi ngay lập tức
                 creationflags=CREATE_NO_WINDOW
             )
+            time.sleep(0.15)  # Đợi tiến trình adb shell sẵn sàng nhận lệnh đầu tiên
             logger.info("⚡ Đã kích hoạt kết nối Persistent ADB Shell xuyên suốt (Độ trễ tap < 5ms)!")
         except Exception as e:
             logger.warning(f"Không thể mở Persistent Shell ({e}), sẽ fallback về subprocess thường.")
@@ -425,10 +432,30 @@ class FastCapture:
         self._mumu_hwnd = None  # Reset cache để _grab_mumu_window nhận diện lại kích thước mới
         return True, f"Đã đưa MuMu về vùng game {target_ren_w}x{target_ren_h} (cửa sổ {new_win_w}x{new_win_h}, tỉ lệ chuẩn 9:16)."
 
+    def _release_gdi_cache(self):
+        """Giải phóng bộ nhớ GDI đã cache (DC, Bitmap) khi dừng hoặc đổi kích thước cửa sổ."""
+        cache = self._gdi_cache
+        self._gdi_cache = None
+        if not cache:
+            return
+        try:
+            user32 = ctypes.windll.user32
+            gdi32 = ctypes.windll.gdi32
+            if cache.get("old_bmp") and cache.get("mem_dc"):
+                gdi32.SelectObject(ctypes.c_void_p(cache["mem_dc"]), ctypes.c_void_p(cache["old_bmp"]))
+            if cache.get("bmp"):
+                gdi32.DeleteObject(ctypes.c_void_p(cache["bmp"]))
+            if cache.get("mem_dc"):
+                gdi32.DeleteDC(ctypes.c_void_p(cache["mem_dc"]))
+            if cache.get("hwnd_dc") and cache.get("hwnd"):
+                user32.ReleaseDC(ctypes.c_void_p(cache["hwnd"]), ctypes.c_void_p(cache["hwnd_dc"]))
+        except Exception:
+            pass
+
     def _grab_mumu_window(self) -> Optional[np.ndarray]:
         """
-        Chụp trực tiếp bề mặt cửa sổ MuMu Player qua Win32 PrintWindow (tốc độ 30-60 FPS, ~15ms).
-        Hoạt động ngay cả khi có cửa sổ khác che lên trên (chỉ cần không Minimize).
+        Chụp trực tiếp bề mặt cửa sổ MuMu Player qua Win32 PrintWindow (tốc độ ~60 FPS, ~10-15ms).
+        Tái sử dụng GDI DC / Bitmap / buffer để giảm cấp phát bộ nhớ; vẫn chụp được khi bị cửa sổ khác che.
         """
         try:
             user32 = ctypes.windll.user32
@@ -436,155 +463,132 @@ class FastCapture:
         except Exception:
             return None
 
-        hwnd = self._mumu_hwnd
-        if not hwnd or not user32.IsWindow(hwnd) or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
-            hwnd = self._find_mumu_render_hwnd()
-            self._mumu_hwnd = hwnd
-            if not hwnd:
+        with self._gdi_lock:
+            hwnd = self._mumu_hwnd
+            if not hwnd or not user32.IsWindow(hwnd) or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+                hwnd = self._find_mumu_render_hwnd()
+                self._mumu_hwnd = hwnd
+                if not hwnd:
+                    self._release_gdi_cache()
+                    return None
+
+            rect = wintypes.RECT()
+            if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
+                self._mumu_hwnd = None
+                self._release_gdi_cache()
                 return None
 
-        rect = wintypes.RECT()
-        if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
-            self._mumu_hwnd = None
-            return None
-
-        w, h = rect.right, rect.bottom
-        if w < 200 or h < 300:
-            self._mumu_hwnd = None
-            return None
-
-        hwnd_dc = user32.GetDC(hwnd)
-        if not hwnd_dc:
-            return None
-
-        mem_dc = None
-        bmp = None
-        old_bmp = None
-        try:
-            mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
-            bmp = gdi32.CreateCompatibleBitmap(hwnd_dc, w, h)
-            if not mem_dc or not bmp:
-                return None
-            old_bmp = gdi32.SelectObject(mem_dc, bmp)
-
-            ok = user32.PrintWindow(hwnd, mem_dc, _PW_RENDERFULLCONTENT)
-            if not ok:
+            w, h = rect.right, rect.bottom
+            if w < 200 or h < 300:
+                self._mumu_hwnd = None
+                self._release_gdi_cache()
                 return None
 
-            bmi = _BITMAPINFO()
-            bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
-            bmi.bmiHeader.biWidth = w
-            bmi.bmiHeader.biHeight = -h  # Top-down DIB
-            bmi.bmiHeader.biPlanes = 1
-            bmi.bmiHeader.biBitCount = 32
-            bmi.bmiHeader.biCompression = _BI_RGB
-
-            buf = np.empty((h, w, 4), dtype=np.uint8)
-            lines = gdi32.GetDIBits(mem_dc, bmp, 0, h, buf.ctypes.data, ctypes.byref(bmi), _DIB_RGB_COLORS)
-            if lines != h:
-                return None
-
-            bgr = cv2.cvtColor(buf, cv2.COLOR_BGRA2BGR)
-            # Từ chối frame đen hoàn toàn (khi driver GPU chặn PrintWindow hoặc đang chuyển cảnh)
-            if float(bgr.mean()) <= 2.0:
-                return None
-
-            # Đảm bảo tỉ lệ khung hình khớp đúng màn hình Android (tránh dính thanh tiêu đề/sidebar gây lệch toạ độ)
+            # Kiểm tra tỉ lệ khung hình trước khi cấp phát/sao chép
             aw, ah = self._android_size or (1080, 1920)
             target_ar = ah / float(aw)
             win_ar = h / float(w)
             if abs(win_ar - target_ar) > 0.035:
                 return None
 
-            # Chuẩn hoá về đúng độ phân giải Android gốc để khớp 1:1 toạ độ tap & template
-            if w != aw or h != ah:
-                bgr = cv2.resize(bgr, (aw, ah), interpolation=cv2.INTER_LINEAR)
+            cache = self._gdi_cache
+            if not cache or cache["hwnd"] != hwnd or cache["w"] != w or cache["h"] != h:
+                self._release_gdi_cache()
+                hwnd_dc = user32.GetDC(hwnd)
+                if not hwnd_dc:
+                    return None
+                mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
+                bmp = gdi32.CreateCompatibleBitmap(hwnd_dc, w, h)
+                if not mem_dc or not bmp:
+                    if bmp:
+                        gdi32.DeleteObject(bmp)
+                    if mem_dc:
+                        gdi32.DeleteDC(mem_dc)
+                    user32.ReleaseDC(hwnd, hwnd_dc)
+                    return None
+                old_bmp = gdi32.SelectObject(mem_dc, bmp)
+                bmi = _BITMAPINFO()
+                bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+                bmi.bmiHeader.biWidth = w
+                bmi.bmiHeader.biHeight = -h  # Top-down DIB
+                bmi.bmiHeader.biPlanes = 1
+                bmi.bmiHeader.biBitCount = 32
+                bmi.bmiHeader.biCompression = _BI_RGB
+                cache = {
+                    "hwnd": hwnd,
+                    "w": w,
+                    "h": h,
+                    "hwnd_dc": hwnd_dc,
+                    "mem_dc": mem_dc,
+                    "bmp": bmp,
+                    "old_bmp": old_bmp,
+                    "bmi": bmi,
+                    "buf": np.empty((h, w, 4), dtype=np.uint8),
+                }
+                self._gdi_cache = cache
 
-            return bgr
-        except Exception:
-            return None
-        finally:
-            if old_bmp and mem_dc:
-                gdi32.SelectObject(mem_dc, old_bmp)
-            if bmp:
-                gdi32.DeleteObject(bmp)
-            if mem_dc:
-                gdi32.DeleteDC(mem_dc)
-            user32.ReleaseDC(hwnd, hwnd_dc)
+            try:
+                ok = user32.PrintWindow(ctypes.c_void_p(hwnd), ctypes.c_void_p(cache["mem_dc"]), _PW_RENDERFULLCONTENT)
+                if not ok:
+                    self._release_gdi_cache()
+                    return None
+
+                buf = cache["buf"]
+                lines = gdi32.GetDIBits(
+                    ctypes.c_void_p(cache["mem_dc"]),
+                    ctypes.c_void_p(cache["bmp"]),
+                    0,
+                    h,
+                    ctypes.c_void_p(buf.ctypes.data),
+                    ctypes.byref(cache["bmi"]),
+                    _DIB_RGB_COLORS,
+                )
+                if lines != h:
+                    self._release_gdi_cache()
+                    return None
+
+                bgr = cv2.cvtColor(buf, cv2.COLOR_BGRA2BGR)
+                # Từ chối frame đen hoàn toàn (khi driver GPU chặn PrintWindow hoặc đang chuyển cảnh)
+                if float(bgr.mean()) <= 2.0:
+                    return None
+
+                # Chuẩn hoá về đúng độ phân giải Android gốc để khớp 1:1 toạ độ tap & template
+                if w != aw or h != ah:
+                    bgr = cv2.resize(bgr, (aw, ah), interpolation=cv2.INTER_LINEAR)
+
+                return bgr
+            except Exception:
+                self._release_gdi_cache()
+                return None
 
     def _capture_loop(self):
         """
         Vòng lặp ngầm liên tục cập nhật frame mới nhất:
-        - Ưu tiên chụp trực tiếp cửa sổ MuMu Player qua Win32 PrintWindow (~30 FPS).
-        - Tự động fallback sang ADB screencap nếu cửa sổ bị Minimize hoặc không tìm thấy.
+        - Chụp trực tiếp cửa sổ MuMu Player qua Win32 PrintWindow (~30 FPS).
         """
         frame_interval = 1.0 / max(1, self.max_fps)
         while self._running and not self._explicitly_stopped:
             t_loop = time.perf_counter()
             try:
                 frame = self._grab_mumu_window()
-                mode = "WIN32_MUMU"
-                if frame is None:
-                    frame = self._grab_screencap(timeout=2.5)
-                    mode = "ADB_SCREENCAP"
-
                 if frame is not None:
-                    if mode != self._capture_mode:
-                        self._capture_mode = mode
-                        if mode == "WIN32_MUMU":
-                            logger.info(f"⚡ Đã bật chế độ chụp trực tiếp cửa sổ MuMu Player ({frame.shape[1]}x{frame.shape[0]}, tối đa {self.max_fps} FPS)!")
-                        else:
-                            logger.info("📷 Đang dùng chế độ chụp qua ADB Screencap (cửa sổ MuMu chưa mở hoặc đang bị thu nhỏ).")
+                    if self._capture_mode != "WIN32_MUMU":
+                        self._capture_mode = "WIN32_MUMU"
+                        logger.info(f"⚡ Đã bật chế độ chụp trực tiếp cửa sổ MuMu Player ({frame.shape[1]}x{frame.shape[0]}, tối đa {self.max_fps} FPS)!")
                     with self._frame_lock:
                         self._latest_frame = frame
-                        self._latest_frame_time = time.perf_counter()
+                        self._latest_frame_time = t_loop
 
-                    if mode == "WIN32_MUMU":
-                        elapsed = time.perf_counter() - t_loop
-                        if elapsed < frame_interval:
-                            time.sleep(frame_interval - elapsed)
+                    elapsed = time.perf_counter() - t_loop
+                    if elapsed < frame_interval:
+                        time.sleep(frame_interval - elapsed)
                 else:
-                    time.sleep(0.04)
+                    if self._capture_mode != "MUMU_UNAVAILABLE":
+                        self._capture_mode = "MUMU_UNAVAILABLE"
+                        logger.warning("⚠️ Không chụp được cửa sổ MuMu Player (cửa sổ đang thu nhỏ, chưa mở, hoặc sai tỉ lệ — hãy mở MuMu và bấm 'Chuẩn hóa').")
+                    time.sleep(0.15)
             except Exception:
                 time.sleep(0.05)
-
-    def _grab_screencap(self, timeout: float = 3.5) -> Optional[np.ndarray]:
-        """Thực hiện 1 lần screencap trực tiếp từ ADB (raw RGBA ưu tiên, fallback -p)."""
-        try:
-            cmd = [self.adb_bin]
-            if self.device_serial:
-                cmd.extend(["-s", self.device_serial])
-            cmd.extend(["exec-out", "screencap"])
-
-            res = subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=CREATE_NO_WINDOW)
-            if res.returncode == 0 and len(res.stdout) >= 16:
-                raw = res.stdout
-                w = int.from_bytes(raw[0:4], byteorder="little")
-                h = int.from_bytes(raw[4:8], byteorder="little")
-                expected = 16 + w * h * 4
-                if len(raw) >= expected and w > 0 and h > 0:
-                    img_rgba = np.frombuffer(raw[16:expected], dtype=np.uint8).reshape((h, w, 4))
-                    return cv2.cvtColor(img_rgba, cv2.COLOR_RGBA2BGR)
-        except Exception as e:
-            logger.debug(f"Raw screencap fallback: {e}")
-
-        # 2. Fallback sang screencap -p truyền thống
-        try:
-            cmd = [self.adb_bin]
-            if self.device_serial:
-                cmd.extend(["-s", self.device_serial])
-            cmd.extend(["exec-out", "screencap", "-p"])
-
-            res = subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=CREATE_NO_WINDOW)
-            if res.returncode == 0 and res.stdout:
-                img_array = np.frombuffer(res.stdout, dtype=np.uint8)
-                frame = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-                if frame is not None:
-                    return frame
-        except Exception as e:
-            logger.debug(f"Frame capture retry: {e}")
-
-        return None
 
     def get_latest_frame(self, min_timestamp: float = 0.0, timeout: float = 3.5) -> Optional[np.ndarray]:
         """
@@ -606,8 +610,8 @@ class FastCapture:
                     return self._latest_frame.copy()
             time.sleep(0.01)
 
-        # Fallback nếu chưa có frame từ luồng ngầm
-        return self._grab_screencap(timeout=timeout)
+        # Thử chụp trực tiếp MuMu một lần nếu luồng ngầm chưa kịp cập nhật
+        return self._grab_mumu_window()
 
     def tap(self, x: int, y: int, jitter_px: int = 4, duration_ms: int = 35):
         """
@@ -639,9 +643,11 @@ class FastCapture:
         self._send_shell_cmd(f"input swipe {x1} {y1} {x2} {y2} {duration_ms}")
 
     def stop(self):
-        """Dừng kết nối và đóng Persistent Shell."""
+        """Dừng kết nối, giải phóng GDI cache và đóng Persistent Shell."""
         self._running = False
         self._explicitly_stopped = True
+        with self._gdi_lock:
+            self._release_gdi_cache()
         if self._shell_proc:
             try:
                 if self._shell_proc.stdin:
